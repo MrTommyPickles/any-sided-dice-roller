@@ -22,12 +22,22 @@ export interface DieVisual {
 
 const FONT = (px: number) => `700 ${px}px "Segoe UI", "Helvetica Neue", Arial, sans-serif`;
 const TARGET_TEXT_PX = 84;
+/** Default largest atlas edge. Phones should pass a smaller `maxAtlas` to save memory. */
 const MAX_ATLAS = 4096;
 const GUTTER = 4;
 /** Fraction of the largest fitting text box actually used. */
 const TEXT_FILL = 0.74;
 
-export function buildDieVisual(model: DieModel, style: DieStyle = DEFAULT_STYLE): DieVisual {
+export interface BuildOptions {
+  style?: DieStyle;
+  /** Upper bound on the atlas width and height, in pixels. */
+  maxAtlas?: number;
+}
+
+export function buildDieVisual(
+  model: DieModel,
+  { style = DEFAULT_STYLE, maxAtlas = MAX_ATLAS }: BuildOptions = {},
+): DieVisual {
   const layout = layoutLabels(model);
   const measureCanvas = document.createElement('canvas').getContext('2d')!;
   measureCanvas.font = FONT(100);
@@ -75,7 +85,7 @@ export function buildDieVisual(model: DieModel, style: DieStyle = DEFAULT_STYLE)
   const rows = Math.ceil(cells / cols);
   let ppu = TARGET_TEXT_PX / textH;
   const need = (p: number) => Math.max(cols * (cellW * p + GUTTER), rows * (cellH * p + GUTTER)) + GUTTER;
-  for (let i = 0; i < 20 && need(ppu) > MAX_ATLAS; i++) ppu *= (MAX_ATLAS / need(ppu)) * 0.995;
+  for (let i = 0; i < 20 && need(ppu) > maxAtlas; i++) ppu *= (maxAtlas / need(ppu)) * 0.995;
   const cellPxW = Math.ceil(cellW * ppu) + GUTTER;
   const cellPxH = Math.ceil(cellH * ppu) + GUTTER;
   const width = cols * cellPxW + GUTTER;
@@ -145,6 +155,12 @@ export function buildDieVisual(model: DieModel, style: DieStyle = DEFAULT_STYLE)
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
+  // Once the pixels are on the GPU, shrink the canvas so the browser frees its copy (a large
+  // atlas is tens of MB, and keeping both crashes mobile tabs). The texture can't be
+  // re-uploaded after this, so after a WebGL context loss callers must rebuild the visual.
+  texture.onUpdate = () => {
+    canvas.width = canvas.height = 1;
+  };
   const material = new THREE.MeshStandardMaterial({ map: texture, roughness: 0.38, metalness: 0.04 });
 
   const { vertices, edges: solidEdges } = model.solid;

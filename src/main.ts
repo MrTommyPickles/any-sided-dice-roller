@@ -17,11 +17,19 @@ const adviceText = el('advice-text');
 const adviceButtons = el('advice-buttons');
 const resultBox = el('result');
 const historyList = el<HTMLOListElement>('history');
+const historyToggle = el<HTMLButtonElement>('history-toggle');
+const historyCount = el('history-count');
 const badges = el('badges');
+
+/** Phones and tablets: far less GPU memory than a desktop, so keep textures small. */
+const lowMemory = window.matchMedia('(pointer: coarse)').matches;
+/** Bottom-sheet layout; must match the media query in style.css. */
+const sheetLayout = window.matchMedia('(orientation: portrait) and (max-width: 760px)');
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const maxAtlas = Math.min(renderer.capabilities.maxTextureSize, lowMemory ? 2048 : 4096);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -35,7 +43,7 @@ scene.add(new THREE.HemisphereLight('#ffffff', '#334155', 1.1));
 const sun = new THREE.DirectionalLight('#ffffff', 2.4);
 sun.position.set(-5, 14, 7);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.setScalar(lowMemory ? 1024 : 2048);
 Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 10, bottom: -10, near: 1, far: 40 });
 sun.shadow.bias = -0.0005;
 scene.add(sun);
@@ -64,31 +72,50 @@ for (const [w, d, x, z] of [
   scene.add(rim);
 }
 
+let drawW = 0;
+let drawH = 0;
+
 function resize() {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  renderer.setSize(w, h, false);
+  if (w !== drawW || h !== drawH) {
+    renderer.setSize(w, h, false);
+    drawW = w;
+    drawH = h;
+  }
   const p = panel.getBoundingClientRect();
   const sidePanel = p.height >= h - 1 && p.width < w;
-  const offX = sidePanel ? p.width : 0;
-  const offY = sidePanel ? 0 : p.height;
-  const freeW = w - offX;
-  const freeH = h - offY;
+  const offX = sidePanel ? p.right : 0;
+  const offY = sidePanel ? 0 : h - p.top;
+  const freeW = Math.max(1, w - offX);
+  const freeH = Math.max(1, h - offY);
   camera.aspect = w / h;
-  // Fit the table into the free area, seen from ~58° above the horizon.
+  // Fit the table into the free area, seen from ~58° above the horizon. On tall screens,
+  // look along the table's long side instead, so the dice come out bigger.
   const elev = (58 * Math.PI) / 180;
   const vfov = (camera.fov * Math.PI) / 180;
-  const halfW = BX + 0.8;
-  const halfD = BZ + 0.8;
   const tanV = Math.tan(vfov / 2) * (freeH / h);
   const tanH = Math.tan(vfov / 2) * (freeW / h);
-  const dist = Math.max(halfW / tanH, (halfD * Math.sin(elev) + 0.6) / tanV) + halfD * Math.cos(elev);
-  camera.position.set(0, dist * Math.sin(elev), dist * Math.cos(elev));
-  camera.lookAt(0, 0, 0.2);
+  const fit = (across: number, deep: number) =>
+    Math.max(across / tanH, (deep * Math.sin(elev) + 0.6) / tanV) + deep * Math.cos(elev);
+  const wideDist = fit(BX + 0.8, BZ + 0.8);
+  const tallDist = fit(BZ + 0.8, BX + 0.8);
+  const y = (d: number) => d * Math.sin(elev);
+  const back = (d: number) => d * Math.cos(elev);
+  if (tallDist < wideDist) {
+    // Viewer at the -x end: dice are thrown from the near edge, away from you.
+    camera.position.set(-back(tallDist), y(tallDist), 0);
+    camera.lookAt(-0.2, 0, 0);
+  } else {
+    camera.position.set(0, y(wideDist), back(wideDist));
+    camera.lookAt(0, 0, 0.2);
+  }
   camera.setViewOffset(w, h, -offX / 2, offY / 2, w, h);
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
+// The panel changes size as advice, results and history come and go.
+new ResizeObserver(resize).observe(panel);
 
 // ---------- Dice ----------
 const visuals = new Map<string, DieVisual>();
@@ -97,14 +124,43 @@ let currentModel: DieModel | null = null;
 let badgeEls: HTMLElement[] = [];
 let badgeLift = 1;
 
+/** Visuals kept for quick switching. Each can hold a large texture, so keep only a few. */
+const MAX_CACHED_VISUALS = lowMemory ? 2 : 4;
+
 function visualFor(model: DieModel) {
   let v = visuals.get(model.id);
-  if (!v) {
-    v = buildDieVisual(model);
-    visuals.set(model.id, v);
+  if (v) {
+    visuals.delete(model.id); // re-insert to mark as most recently used
+  } else {
+    v = buildDieVisual(model, { maxAtlas });
+  }
+  visuals.set(model.id, v);
+  for (const [id, old] of visuals) {
+    if (visuals.size <= MAX_CACHED_VISUALS) break;
+    if (id === model.id) continue;
+    old.dispose();
+    visuals.delete(id);
   }
   return v;
 }
+
+function applyVisual(group: THREE.Group, v: DieVisual) {
+  const [mesh, edges] = group.children as [THREE.Mesh, THREE.LineSegments];
+  mesh.geometry = v.geometry;
+  mesh.material = v.material;
+  edges.geometry = v.edges;
+  edges.material = v.edgeMaterial;
+}
+
+// Textures can't be re-uploaded after a context loss (their canvases are freed once on the
+// GPU), so rebuild every die visual when the browser hands the context back.
+canvas.addEventListener('webglcontextrestored', () => {
+  for (const v of visuals.values()) v.dispose();
+  visuals.clear();
+  if (!currentModel) return;
+  const v = visualFor(currentModel);
+  for (const g of dieObjects) applyVisual(g, v);
+});
 
 function setDice(model: DieModel, count: number) {
   currentModel = model;
@@ -158,6 +214,7 @@ let options: DieModel[] = [];
 
 function applySides() {
   window.clearTimeout(pendingTimer);
+  pendingTimer = 0;
   const raw = sidesInput.value.trim();
   const result = diceOptions(raw === '' ? NaN : Number(raw));
   if (result.status === 'invalid') {
@@ -199,16 +256,39 @@ sidesInput.addEventListener('input', () => {
   pendingTimer = window.setTimeout(applySides, 400);
 });
 sidesInput.addEventListener('change', applySides);
-sidesInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') applySides();
-});
+for (const input of [sidesInput, countInput]) {
+  // Enter commits (via `change`) and closes the on-screen keyboard.
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') input.blur();
+  });
+}
 shapeSelect.addEventListener('change', applyShape);
 countInput.addEventListener('change', () => {
   countInput.value = String(diceCount());
   applyShape();
 });
 
+// −/+ buttons, so phones don't need the keyboard.
+for (const b of document.querySelectorAll<HTMLButtonElement>('.stepper button')) {
+  b.addEventListener('click', () => {
+    const step = Number(b.dataset.step);
+    if (b.dataset.for === 'count') {
+      countInput.value = String(Math.min(8, Math.max(1, diceCount() + step)));
+      applyShape();
+      return;
+    }
+    const cur = Math.round(Number(sidesInput.value));
+    const base = Number.isFinite(cur) && sidesInput.value.trim() !== '' ? cur : 20;
+    sidesInput.value = String(Math.min(MAX_SIDES, Math.max(MIN_SIDES, base + step)));
+    // Debounce so tapping through several values only builds the last die.
+    window.clearTimeout(pendingTimer);
+    pendingTimer = window.setTimeout(applySides, 250);
+  });
+}
+
 function roll() {
+  // A side count still waiting on its debounce should apply before this roll.
+  if (pendingTimer) applySides();
   if (!currentModel || rollButton.disabled) return;
   table.roll();
   showResult('rolling');
@@ -254,12 +334,24 @@ function renderHistory() {
       return li;
     }),
   );
+  historyCount.textContent = history.length ? ` (${history.length})` : '';
 }
 el('clear-history').addEventListener('click', () => {
   history = [];
   localStorage.removeItem(HISTORY_KEY);
   renderHistory();
 });
+
+function setHistoryOpen(open: boolean) {
+  historyToggle.setAttribute('aria-expanded', String(open));
+  historyList.hidden = !open;
+}
+historyToggle.addEventListener('click', () =>
+  setHistoryOpen(historyToggle.getAttribute('aria-expanded') !== 'true'),
+);
+// Collapsed by default in the bottom sheet, so the table keeps most of the screen.
+setHistoryOpen(!sheetLayout.matches);
+sheetLayout.addEventListener('change', () => setHistoryOpen(!sheetLayout.matches));
 
 function showResult(state: null | 'rolling' | number[]) {
   if (state === null) {
@@ -302,31 +394,43 @@ function pickDie(): { index: number; point: THREE.Vector3 } | null {
   return hit ? { index: hit.object.userData.dieIndex as number, point: hit.point } : null;
 }
 
+/** The pointer (finger or mouse) holding a die; other touches are ignored meanwhile. */
+let dragPointer: number | null = null;
+
 canvas.addEventListener('pointerdown', (e) => {
+  // Tapping the table closes the on-screen keyboard (and commits the typed value).
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+  if (dragPointer !== null) return;
   setPointer(e);
   const hit = pickDie();
   if (!hit) return;
+  dragPointer = e.pointerId;
   canvas.setPointerCapture(e.pointerId);
   table.grabDie(hit.index, [hit.point.x, hit.point.y, hit.point.z]);
   showResult('rolling');
   canvas.style.cursor = 'grabbing';
 });
 canvas.addEventListener('pointermove', (e) => {
-  setPointer(e);
-  if (table.holding) {
-    if (raycaster.ray.intersectPlane(holdPlane, tmp)) {
-      tmp.x = THREE.MathUtils.clamp(tmp.x, -BX + 1, BX - 1);
-      tmp.z = THREE.MathUtils.clamp(tmp.z, -BZ + 1, BZ - 1);
-      table.moveHand([tmp.x, tmp.y, tmp.z]);
-    }
-  } else {
+  if (dragPointer === null) {
+    // Hover feedback only makes sense for a mouse.
+    if (e.pointerType !== 'mouse') return;
+    setPointer(e);
     canvas.style.cursor = pickDie() ? 'grab' : 'default';
+    return;
+  }
+  if (e.pointerId !== dragPointer || !table.holding) return;
+  setPointer(e);
+  if (raycaster.ray.intersectPlane(holdPlane, tmp)) {
+    tmp.x = THREE.MathUtils.clamp(tmp.x, -BX + 1, BX - 1);
+    tmp.z = THREE.MathUtils.clamp(tmp.z, -BZ + 1, BZ - 1);
+    table.moveHand([tmp.x, tmp.y, tmp.z]);
   }
 });
-const endDrag = () => {
-  if (!table.holding) return;
-  table.release();
+const endDrag = (e: PointerEvent) => {
+  if (e.pointerId !== dragPointer) return;
+  dragPointer = null;
   canvas.style.cursor = 'default';
+  if (table.holding) table.release();
 };
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);

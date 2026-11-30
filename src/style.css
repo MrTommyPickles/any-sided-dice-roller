@@ -7,8 +7,11 @@
   --accent: #3b82f6;
   --warn-bg: rgba(250, 204, 21, 0.1);
   --warn: #facc15;
+  --border: rgba(148, 163, 184, 0.3);
   color-scheme: dark;
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 * {
@@ -20,8 +23,10 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);
+  -webkit-tap-highlight-color: transparent;
 }
 
 #scene {
@@ -31,6 +36,13 @@ body {
   height: 100%;
   display: block;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+button {
+  touch-action: manipulation;
 }
 
 .panel {
@@ -40,12 +52,15 @@ body {
   bottom: 0;
   width: var(--panel-w);
   padding: 20px 20px 12px;
+  padding-left: max(20px, env(safe-area-inset-left));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
   background: var(--panel);
   border-right: 1px solid rgba(148, 163, 184, 0.15);
   display: flex;
   flex-direction: column;
   gap: 12px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 h1 {
@@ -54,16 +69,23 @@ h1 {
 }
 
 .sub {
-  margin: -6px 0 4px;
+  margin: 6px 0 4px;
   color: var(--muted);
   font-size: 0.85rem;
 }
 
-.row {
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.field {
   display: grid;
   grid-template-columns: 64px 1fr;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 label {
@@ -74,12 +96,26 @@ label {
 input,
 select {
   width: 100%;
+  min-width: 0;
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  border: 1px solid var(--border);
   background: #0f172a;
   color: var(--text);
+  /* 16px keeps iOS from zooming in on focus. */
   font: inherit;
+  font-size: max(16px, 1em);
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 input:focus,
@@ -91,6 +127,43 @@ button:focus-visible {
 
 input[aria-invalid='true'] {
   border-color: #f87171;
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  min-width: 0;
+}
+
+.stepper input {
+  text-align: center;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+}
+
+.stepper button {
+  min-height: 40px;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: #16213a;
+  color: var(--text);
+  font: inherit;
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.stepper button:first-child {
+  border-radius: 8px 0 0 8px;
+}
+
+.stepper button:last-child {
+  border-radius: 0 8px 8px 0;
+}
+
+.stepper button:active {
+  background: #22304f;
 }
 
 .advice {
@@ -118,7 +191,8 @@ input[aria-invalid='true'] {
 }
 
 .chips button {
-  padding: 4px 12px;
+  min-height: 32px;
+  padding: 4px 14px;
   border-radius: 999px;
   border: 1px solid var(--warn);
   background: transparent;
@@ -127,8 +201,10 @@ input[aria-invalid='true'] {
   cursor: pointer;
 }
 
-.chips button:hover {
-  background: rgba(250, 204, 21, 0.15);
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .roll {
@@ -144,7 +220,7 @@ input[aria-invalid='true'] {
   cursor: pointer;
 }
 
-.roll:hover:not(:disabled) {
+.roll:active:not(:disabled) {
   background: #2563eb;
 }
 
@@ -153,11 +229,31 @@ input[aria-invalid='true'] {
   cursor: default;
 }
 
+@media (hover: hover) {
+  .chips button:hover {
+    background: rgba(250, 204, 21, 0.15);
+  }
+
+  .stepper button:hover {
+    background: #1c2a47;
+  }
+
+  .roll:hover:not(:disabled) {
+    background: #2563eb;
+  }
+}
+
 .hint {
   margin: -4px 0 0;
   color: var(--muted);
   font-size: 0.8rem;
   text-align: center;
+}
+
+@media (hover: none) {
+  .kbd-only {
+    display: none;
+  }
 }
 
 .result {
@@ -174,6 +270,7 @@ input[aria-invalid='true'] {
   display: block;
   font-size: 1.8rem;
   font-weight: 700;
+  line-height: 1.2;
 }
 
 .result .muted {
@@ -190,17 +287,48 @@ input[aria-invalid='true'] {
 .history header {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
 }
 
 .history h2 {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 0.95rem;
+}
+
+.history-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
   color: var(--muted);
+  font: inherit;
   font-weight: 600;
+  cursor: pointer;
+}
+
+.history-toggle::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.15s;
+}
+
+.history-toggle[aria-expanded='false']::after {
+  transform: rotate(-45deg);
+}
+
+.history-toggle .count {
+  font-weight: 400;
 }
 
 .link {
+  padding: 6px 0 6px 12px;
   background: none;
   border: 0;
   color: var(--muted);
@@ -215,7 +343,12 @@ input[aria-invalid='true'] {
   padding: 0;
   list-style: none;
   overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 0.85rem;
+}
+
+#history[hidden] {
+  display: none;
 }
 
 #history li {
@@ -244,6 +377,8 @@ input[aria-invalid='true'] {
   position: fixed;
   inset: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .badge {
@@ -259,20 +394,197 @@ input[aria-invalid='true'] {
   white-space: nowrap;
 }
 
-@media (max-width: 760px) {
+/* Landscape phones: keep the side panel, but slimmer and tighter. */
+@media (orientation: landscape) and (max-height: 560px) {
+  :root {
+    --panel-w: 260px;
+  }
+
+  .panel {
+    padding: 10px 12px 8px;
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  h1 {
+    font-size: 1.05rem;
+  }
+
+  .sub {
+    display: none;
+  }
+
+  .controls {
+    gap: 6px;
+  }
+
+  .field {
+    grid-template-columns: 44px 1fr;
+    gap: 8px;
+  }
+
+  input,
+  select {
+    padding: 6px 8px;
+  }
+
+  .stepper button {
+    min-height: 36px;
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .roll {
+    margin: 0;
+  }
+
+  .result {
+    min-height: 0;
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  .result .total {
+    font-size: 1.4rem;
+  }
+
+  .hint {
+    margin: 0;
+  }
+
+  .history {
+    min-height: 0;
+  }
+}
+
+/* Portrait phones: a compact bottom sheet under the table. */
+@media (orientation: portrait) and (max-width: 760px) {
   :root {
     --panel-w: 0px;
   }
 
   .panel {
     top: auto;
+    right: 0;
     width: 100%;
-    max-height: 46vh;
+    max-height: 62vh;
+    max-height: 62dvh;
+    padding: 12px 14px 10px;
+    padding-left: max(14px, env(safe-area-inset-left));
+    padding-right: max(14px, env(safe-area-inset-right));
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+    gap: 10px;
     border-right: 0;
     border-top: 1px solid rgba(148, 163, 184, 0.15);
+    border-radius: 16px 16px 0 0;
+  }
+
+  .title {
+    display: none;
+  }
+
+  .controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-areas:
+      'sides count'
+      'shape shape';
+    gap: 8px 12px;
+  }
+
+  .field {
+    grid-template-columns: auto 1fr;
+    gap: 8px;
+  }
+
+  .field-sides {
+    grid-area: sides;
+  }
+
+  .field-count {
+    grid-area: count;
+  }
+
+  .field-shape {
+    grid-area: shape;
+    grid-template-columns: 44px 1fr;
+  }
+
+  label {
+    font-size: 0.85rem;
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .roll {
+    margin: 0;
+    height: 56px;
+  }
+
+  /* Fixed height: a growing result would resize the sheet and nudge the table each roll. */
+  .result {
+    height: 56px;
+    min-height: 0;
+    padding: 4px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    overflow: hidden;
+    line-height: 1.25;
+  }
+
+  .result .total {
+    font-size: 1.35rem;
+    line-height: 1.15;
+  }
+
+  .result .muted {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    font-size: 0.85rem;
+  }
+
+  .result .total + .muted {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+
+  .hint {
+    margin: -2px 0 0;
   }
 
   .history {
+    flex: none;
     min-height: 0;
+  }
+
+  #history {
+    max-height: 26vh;
+    max-height: 26dvh;
+  }
+}
+
+/* Very narrow phones: slimmer stepper buttons. */
+@media (orientation: portrait) and (max-width: 360px) {
+  .controls {
+    gap: 8px;
+  }
+
+  .stepper {
+    grid-template-columns: 34px minmax(0, 1fr) 34px;
   }
 }
