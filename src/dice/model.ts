@@ -7,7 +7,7 @@
  */
 import { dot, normalize, scale, type V3 } from '../math/vec';
 import { analyze, edgeKey, massProperties, restMargin, scalePolyhedron, type Polyhedron, type Solid } from './polyhedron';
-import type { Family, ShapeDef } from './shapes';
+import type { Family, Roller, ShapeDef } from './shapes';
 
 export type Site =
   | { kind: 'face'; face: number }
@@ -39,13 +39,16 @@ export interface DieModel {
   volume: number;
   /** Isoperimetric quotient 36πV²/A³ (1 = sphere). Used to rank "roundness". */
   sphericity: number;
+  /** Extra collision spheres in body space (see BuiltShape.rollers). */
+  rollers: Roller[];
 }
 
 /** Closed dice are scaled so √(inradius · circumradius) = this. */
 const TARGET_SIZE = 1;
 
 function normalizeSize(poly: Polyhedron, family: Family): Polyhedron {
-  if (family === 'long') return poly;
+  // These are built at their final size.
+  if (family === 'long' || family === 'coin' || family === 'cylinder') return poly;
   const solid = analyze(poly);
   const circum = Math.max(...poly.vertices.map((v) => Math.hypot(...v)));
   const inr = Math.min(...solid.offsets);
@@ -116,7 +119,12 @@ export function createModel(def: ShapeDef): DieModel {
   const readable = keys.size === valueFaces.length;
 
   const mass = massProperties(solid);
-  const com = mass.centerOfMass;
+  // A weighted die has its own centre of mass; otherwise it's the uniform-density one.
+  const com = built.centerOfMass ?? mass.centerOfMass;
+  // Inertia about `com` (parallel-axis theorem), per unit mass.
+  const d = mass.centerOfMass.map((v, i) => v - com[i]);
+  const d2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2;
+  const inertia = mass.inertia.map((v, i) => v / mass.volume + ((i % 4 === 0 ? d2 : 0) - d[Math.floor(i / 3)] * d[i % 3]));
   const valueSet = new Set(valueFaces);
   const margins = solid.faces.map((_, f) => restMargin(solid, f, com));
   const blank = solid.faces.map((_, f) => f).filter((f) => !valueSet.has(f));
@@ -144,9 +152,10 @@ export function createModel(def: ShapeDef): DieModel {
     minValueRestMargin: Math.min(...valueFaces.map((f) => margins[f])),
     maxBlankRestMargin: blank.length ? Math.max(...blank.map((f) => margins[f])) : -Infinity,
     flatCos: Math.cos(tolerance),
-    inertia: mass.inertia.map((v) => v / mass.volume),
+    inertia,
     volume: mass.volume,
     sphericity: (36 * Math.PI * mass.volume ** 2) / mass.surfaceArea ** 3,
+    rollers: built.rollers ?? [],
   };
 }
 

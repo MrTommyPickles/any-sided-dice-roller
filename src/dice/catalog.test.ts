@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { cross, dot, sub } from '../math/vec';
-import { diceOptions, MAX_SIDES, MIN_SIDES } from './catalog';
+import { diceOptions, MAX_SIDES, MIN_POLYHEDRAL_SIDES } from './catalog';
 import { createModel, type DieModel } from './model';
 import { ALL_ORBIT_SHAPES, closedShapesFor } from './shapes';
 import { isFaceTransitive } from './verify';
 
-const allSides = Array.from({ length: MAX_SIDES - MIN_SIDES + 1 }, (_, i) => i + MIN_SIDES);
+const allSides = Array.from({ length: MAX_SIDES - MIN_POLYHEDRAL_SIDES + 1 }, (_, i) => i + MIN_POLYHEDRAL_SIDES);
 
 function expectSoundDie(m: DieModel) {
   const s = m.solid;
@@ -44,7 +44,7 @@ describe('dice options', () => {
     if (n % 2) {
       expect(res.options.map((m) => m.family)).toEqual(['long']);
       expect(res.note).toMatch(/No closed solid/);
-      expect(res.suggestions).toEqual([n - 1, n + 1].filter((k) => k >= MIN_SIDES && k <= MAX_SIDES));
+      expect(res.suggestions).toEqual([n - 1, n + 1].filter((k) => k >= MIN_POLYHEDRAL_SIDES && k <= MAX_SIDES));
     } else {
       expect(res.options.every((m) => m.family !== 'long')).toBe(true);
       expect(res.note).toBeNull();
@@ -85,9 +85,7 @@ describe('dice options', () => {
 
   it.each([
     [NaN, /whole number/],
-    [0, /No fair die/],
-    [1, /No fair die/],
-    [2, /coin/],
+    [0, /at least 1 side/],
     [121, /up to 120/],
     [1000, /up to 120/],
     [7.5, /whole number/],
@@ -98,5 +96,61 @@ describe('dice options', () => {
     expect(res.message).toMatch(msg);
     expect(res.suggestions.length).toBeGreaterThan(0);
     for (const s of res.suggestions) expect(diceOptions(s).status).toBe('ok');
+  });
+});
+
+describe('coin and d1', () => {
+  const only = (n: number) => {
+    const r = diceOptions(n);
+    if (r.status !== 'ok') throw new Error(`no option for ${n}`);
+    expect(r.options).toHaveLength(1);
+    expect(r.note).toBeTruthy();
+    return r.options[0];
+  };
+
+  it('offers a fair coin for 2', () => {
+    const m = only(2);
+    expect(m.family).toBe('coin');
+    const s = m.solid;
+    expect(s.vertices.length - s.edges.length + s.faces.length).toBe(2);
+    expect(m.valueFaces.map((f) => m.values[f]).sort()).toEqual([1, 2]);
+    // Each face carries the other's number, which ends up on top.
+    for (const f of m.valueFaces) {
+      const site = m.sites[f]!;
+      expect(site.kind).toBe('face');
+      if (site.kind === 'face') expect(m.valueFaces).toContain(site.face);
+    }
+    expect(isFaceTransitive(s, m.valueFaces)).toBe(true);
+    expect(m.minValueRestMargin).toBeGreaterThan(0);
+    [1, 2, 3, 5, 6, 7].forEach((i) => expect(Math.abs(m.inertia[i])).toBeLessThan(1e-9));
+  });
+
+  it('offers a d1 that rests on its side with the 1 on top', () => {
+    const m = only(1);
+    expect(m.family).toBe('cylinder');
+    const s = m.solid;
+    expect(s.vertices.length - s.edges.length + s.faces.length).toBe(2);
+    for (let f = 0; f < s.faces.length; f++) {
+      for (const v of s.vertices) expect(dot(s.normals[f], v)).toBeLessThanOrEqual(s.offsets[f] + 1e-9);
+      const [a, b, c] = s.faces[f].slice(0, 3).map((i) => s.vertices[i]);
+      expect(dot(cross(sub(b, a), sub(c, a)), s.normals[f])).toBeGreaterThan(0);
+    }
+    expect(m.valueFaces).toHaveLength(1);
+    expect(m.values[m.valueFaces[0]]).toBe(1);
+    expect(m.sites[m.valueFaces[0]]?.kind).toBe('face');
+    expect(m.minValueRestMargin).toBeGreaterThan(0);
+    [1, 2, 3, 5, 6, 7].forEach((i) => expect(Math.abs(m.inertia[i])).toBeLessThan(1e-9));
+    // Weighted toward the long side: the body origin (centre of mass) is below the axis, on the
+    // side of the base it rests on. Rollers sit on the axis and fit inside the slanted ends.
+    const base = s.normals[m.valueFaces[0]];
+    const axis = m.rollers[0].center;
+    expect(m.rollers.length).toBeGreaterThanOrEqual(1);
+    expect(dot(axis, base)).toBeLessThan(-0.1);
+    for (const r of m.rollers) {
+      const [, , capA, capB] = [0, 0, s.faces.length - 2, s.faces.length - 1];
+      for (const cap of [capA, capB]) {
+        expect(s.offsets[cap] - dot(s.normals[cap], r.center)).toBeGreaterThanOrEqual(r.radius - 1e-9);
+      }
+    }
   });
 });

@@ -179,19 +179,87 @@ function resize() {
   const back = (d: number) => d * Math.cos(elev);
   if (tallDist < wideDist) {
     // Viewer at the -x end: dice are thrown from the near edge, away from you.
-    camera.position.set(-back(tallDist), y(tallDist), 0);
-    camera.lookAt(-0.2, 0, 0);
+    view.basePosition.set(-back(tallDist), y(tallDist), 0);
+    view.baseTarget.set(-0.2, 0, 0);
   } else {
-    camera.position.set(0, y(wideDist), back(wideDist));
-    camera.lookAt(0, 0, 0.2);
+    view.basePosition.set(0, y(wideDist), back(wideDist));
+    view.baseTarget.set(0, 0, 0.2);
   }
   camera.setViewOffset(w, h, -offX / 2, offY / 2, w, h);
   camera.updateProjectionMatrix();
-  requestRender();
+  applyView();
 }
 window.addEventListener('resize', resize);
 // The panel changes size as advice, results and history come and go.
 new ResizeObserver(resize).observe(panel);
+
+// ---------- Zoom & pan ----------
+const MAX_ZOOM = 3.5;
+/** The fitted whole-table view, plus the user's zoom (a dolly toward the target) and pan. */
+const view = {
+  basePosition: new THREE.Vector3(),
+  baseTarget: new THREE.Vector3(),
+  zoom: 1,
+  pan: new THREE.Vector3(),
+};
+const resetViewButton = el<HTMLButtonElement>('reset-view');
+const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const viewRay = new THREE.Raycaster();
+
+function applyView() {
+  // Panning is only possible once zoomed in, and never far past the table's edge.
+  const room = 1 - 1 / view.zoom;
+  view.pan.x = THREE.MathUtils.clamp(view.pan.x, -BX * room, BX * room);
+  view.pan.z = THREE.MathUtils.clamp(view.pan.z, -BZ * room, BZ * room);
+  view.pan.y = 0;
+  const target = view.baseTarget.clone().add(view.pan);
+  camera.position.copy(view.basePosition).sub(view.baseTarget).divideScalar(view.zoom).add(target);
+  camera.lookAt(target);
+  camera.updateMatrixWorld();
+  resetViewButton.hidden = view.zoom < 1.01;
+  requestRender();
+}
+
+/** Where the screen point (client pixels) meets the table plane, or null. */
+function floorAt(x: number, y: number): THREE.Vector3 | null {
+  const r = canvas.getBoundingClientRect();
+  viewRay.setFromCamera(new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1), camera);
+  return viewRay.ray.intersectPlane(floorPlane, new THREE.Vector3());
+}
+
+/** Pan so the table point `anchor` sits under screen point (x, y). */
+function panTo(anchor: THREE.Vector3, x: number, y: number) {
+  const now = floorAt(x, y);
+  if (!now) return;
+  view.pan.add(anchor).sub(now);
+  applyView();
+}
+
+/** Zoom to `zoom`, keeping the table point under (x, y) where it is on screen. */
+function zoomAt(zoom: number, x: number, y: number) {
+  const anchor = floorAt(x, y);
+  view.zoom = THREE.MathUtils.clamp(zoom, 1, MAX_ZOOM);
+  applyView();
+  if (anchor) panTo(anchor, x, y);
+}
+
+function resetView() {
+  view.zoom = 1;
+  view.pan.set(0, 0, 0);
+  applyView();
+}
+resetViewButton.addEventListener('click', resetView);
+
+canvas.addEventListener(
+  'wheel',
+  (e) => {
+    e.preventDefault();
+    // Trackpad pinches arrive as ctrl+wheel with small deltas; scale them up a bit.
+    const k = e.ctrlKey ? 0.01 : 0.0015;
+    zoomAt(view.zoom * Math.exp(-e.deltaY * k), e.clientX, e.clientY);
+  },
+  { passive: false },
+);
 
 // ---------- Dice ----------
 const visuals = new Map<string, DieVisual>();
@@ -254,7 +322,9 @@ function setDice(model: DieModel, count: number) {
     return g;
   });
   table.setDice(model, count);
-  badgeLift = Math.max(...model.solid.vertices.map((p) => Math.hypot(...p))) + 0.25;
+  // The table shrinks dice when many share it; draw them at the same size.
+  for (const g of dieObjects) g.scale.setScalar(table.scale);
+  badgeLift = Math.max(...model.solid.vertices.map((p) => Math.hypot(...p))) * table.scale + 0.25;
   badges.replaceChildren();
   badgeEls = dieObjects.map(() => {
     const b = document.createElement('div');
@@ -456,11 +526,28 @@ function roll() {
 rollButton.addEventListener('click', roll);
 window.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement;
-  if (e.code === 'Space' && !['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(t.tagName)) {
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName)) return;
+  if (e.code === 'Space' && t.tagName !== 'BUTTON') {
     e.preventDefault();
     roll();
+  } else if (e.key === '+' || e.key === '=') {
+    zoomCentre(view.zoom * 1.25);
+  } else if (e.key === '-' || e.key === '_') {
+    zoomCentre(view.zoom / 1.25);
+  } else if (e.key === '0') {
+    resetView();
   }
 });
+
+/** Zoom about the middle of the visible table. */
+function zoomCentre(zoom: number) {
+  const r = canvas.getBoundingClientRect();
+  const p = panel.getBoundingClientRect();
+  const side = p.height >= r.height - 1 && p.width < r.width;
+  const x = side ? (p.right + r.right) / 2 : r.width / 2;
+  const y = side ? r.height / 2 : p.top / 2;
+  zoomAt(zoom, x, y);
+}
 
 // ---------- Results & history ----------
 interface HistoryEntry {
@@ -517,7 +604,13 @@ function showResult(state: null | 'rolling' | 'halted' | number[]) {
   if (state === null) {
     resultBox.innerHTML = `<span class="muted">${currentModel ? `${currentModel.name}. Ready to roll.` : ''}</span>`;
   } else if (state === 'rolling') {
-    resultBox.innerHTML = '<span class="muted">Rolling…</span>';
+    // Dice lock in one by one: show a running total of those that have.
+    const done = table.dice.filter((d) => d.locked);
+    const sum = done.reduce((a, d) => a + (d.value ?? 0), 0);
+    resultBox.innerHTML =
+      done.length && done.length < table.dice.length
+        ? `<span class="muted">Rolling… ${sum} so far (${done.length} of ${table.dice.length})</span>`
+        : '<span class="muted">Rolling…</span>';
   } else if (state === 'halted') {
     resultBox.innerHTML = '<span class="muted">Paused</span>';
   } else {
@@ -528,6 +621,10 @@ function showResult(state: null | 'rolling' | 'halted' | number[]) {
         : `<span class="total">${total}</span><span class="muted">${state.join(' + ')}</span>`;
   }
 }
+
+table.onDieLocked = () => {
+  if (table.phase === 'rolling') showResult('rolling');
+};
 
 table.onSettled = (values) => {
   showResult(values);
@@ -559,40 +656,114 @@ function pickDie(): { index: number; point: THREE.Vector3 } | null {
 /** The pointer (finger or mouse) holding a die; other touches are ignored meanwhile. */
 let dragPointer: number | null = null;
 
+/** Pointers on the table (not on a die): one pans, two pinch-zoom. */
+const touches = new Map<number, { x: number; y: number }>();
+type Gesture =
+  | { kind: 'pan'; anchor: THREE.Vector3 | null }
+  | { kind: 'pinch'; startDist: number; startZoom: number; anchor: THREE.Vector3 | null };
+let gesture: Gesture | null = null;
+/** For double-tap to reset the view. */
+let tapStart: { x: number; y: number; t: number } | null = null;
+let lastTap: { x: number; y: number; t: number } | null = null;
+
+function startGesture() {
+  const pts = [...touches.values()];
+  if (pts.length >= 2) {
+    const [a, b] = pts;
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    gesture = {
+      kind: 'pinch',
+      startDist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      startZoom: view.zoom,
+      anchor: floorAt(mid.x, mid.y),
+    };
+  } else if (pts.length === 1) {
+    gesture = { kind: 'pan', anchor: floorAt(pts[0].x, pts[0].y) };
+  } else {
+    gesture = null;
+  }
+}
+
 canvas.addEventListener('pointerdown', (e) => {
   // Tapping the table closes the on-screen keyboard (and commits the typed value).
   if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
   if (dragPointer !== null) return;
-  setPointer(e);
-  const hit = pickDie();
-  if (!hit) return;
-  dragPointer = e.pointerId;
+  if (touches.size === 0) {
+    setPointer(e);
+    const hit = pickDie();
+    if (hit) {
+      dragPointer = e.pointerId;
+      canvas.setPointerCapture(e.pointerId);
+      table.grabDie(hit.index, [hit.point.x, hit.point.y, hit.point.z]);
+      showResult('rolling');
+      canvas.style.cursor = 'grabbing';
+      return;
+    }
+  }
   canvas.setPointerCapture(e.pointerId);
-  table.grabDie(hit.index, [hit.point.x, hit.point.y, hit.point.z]);
-  showResult('rolling');
-  canvas.style.cursor = 'grabbing';
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  tapStart = touches.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+  startGesture();
 });
+
 canvas.addEventListener('pointermove', (e) => {
-  if (dragPointer === null) {
+  if (dragPointer !== null) {
+    if (e.pointerId !== dragPointer || !table.holding) return;
+    setPointer(e);
+    if (raycaster.ray.intersectPlane(holdPlane, tmp)) {
+      tmp.x = THREE.MathUtils.clamp(tmp.x, -BX + 1, BX - 1);
+      tmp.z = THREE.MathUtils.clamp(tmp.z, -BZ + 1, BZ - 1);
+      table.moveHand([tmp.x, tmp.y, tmp.z]);
+    }
+    return;
+  }
+  const t = touches.get(e.pointerId);
+  if (!t) {
     // Hover feedback only makes sense for a mouse.
     if (e.pointerType !== 'mouse') return;
     setPointer(e);
-    canvas.style.cursor = pickDie() ? 'grab' : 'default';
+    canvas.style.cursor = pickDie() ? 'grab' : view.zoom > 1.01 ? 'move' : 'default';
     return;
   }
-  if (e.pointerId !== dragPointer || !table.holding) return;
-  setPointer(e);
-  if (raycaster.ray.intersectPlane(holdPlane, tmp)) {
-    tmp.x = THREE.MathUtils.clamp(tmp.x, -BX + 1, BX - 1);
-    tmp.z = THREE.MathUtils.clamp(tmp.z, -BZ + 1, BZ - 1);
-    table.moveHand([tmp.x, tmp.y, tmp.z]);
+  t.x = e.clientX;
+  t.y = e.clientY;
+  if (gesture?.kind === 'pinch') {
+    const [a, b] = [...touches.values()];
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    view.zoom = THREE.MathUtils.clamp(
+      (gesture.startZoom * Math.hypot(a.x - b.x, a.y - b.y)) / gesture.startDist,
+      1,
+      MAX_ZOOM,
+    );
+    applyView();
+    if (gesture.anchor) panTo(gesture.anchor, mid.x, mid.y);
+  } else if (gesture?.kind === 'pan' && gesture.anchor && view.zoom > 1.01) {
+    panTo(gesture.anchor, t.x, t.y);
   }
 });
+
 const endDrag = (e: PointerEvent) => {
-  if (e.pointerId !== dragPointer) return;
-  dragPointer = null;
-  canvas.style.cursor = 'default';
-  if (table.holding) table.release();
+  if (e.pointerId === dragPointer) {
+    dragPointer = null;
+    canvas.style.cursor = 'default';
+    if (table.holding) table.release();
+    return;
+  }
+  if (!touches.delete(e.pointerId)) return;
+  // A quick tap that didn't move: two in a row reset the view.
+  const now = performance.now();
+  if (e.type === 'pointerup' && tapStart && touches.size === 0) {
+    const still = Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 10 && now - tapStart.t < 300;
+    if (still && lastTap && now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
+      resetView();
+      lastTap = null;
+    } else {
+      lastTap = still ? { x: e.clientX, y: e.clientY, t: now } : null;
+    }
+  }
+  tapStart = null;
+  // Lifting one finger of a pinch carries on as a pan with the other.
+  startGesture();
 };
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
@@ -643,7 +814,8 @@ function draw() {
   const settled = table.phase === 'settled';
   badgeEls.forEach((b, i) => {
     const d = table.dice[i];
-    if (!settled || !d || d.value === null) {
+    // Each die shows its number as soon as it locks in, without waiting for the rest.
+    if (!d || d.value === null || !(d.locked || settled)) {
       b.hidden = true;
       return;
     }

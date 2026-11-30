@@ -10,6 +10,7 @@
   <body>
     <canvas id="scene"></canvas>
     <div id="badges" aria-hidden="true"></div>
+    <button id="reset-view" class="reset-view" type="button" hidden>Reset view</button>
     <aside class="panel">
       <header class="title">
         <h1>Any-Sided Dice</h1>
@@ -53,7 +54,10 @@
         <button id="roll" class="roll" type="button">Roll</button>
         <div id="result" class="result" aria-live="polite"></div>
       </div>
-      <p class="hint">Or drag a die and flick it.<span class="kbd-only"> Space also rolls.</span></p>
+      <p class="hint">
+        Or drag a die and flick it.<span class="touch-only"> Pinch to zoom.</span
+        ><span class="kbd-only"> Scroll to zoom. Space rolls.</span>
+      </p>
 
       <section class="history">
         <header>

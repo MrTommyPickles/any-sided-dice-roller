@@ -1,15 +1,25 @@
 /** Decides which fair dice exist for a requested number of sides, and advises otherwise. */
 import { createModel, type DieModel } from './model';
-import { closedShapesFor, longDieShape, type Family, type ShapeDef } from './shapes';
+import { closedShapesFor, COIN_SHAPE, longDieShape, CYLINDER_D1_SHAPE, type Family, type ShapeDef } from './shapes';
 
-export const MIN_SIDES = 3;
+export const MIN_SIDES = 1;
 export const MAX_SIDES = 120;
+/** Below this, the "die" is a coin (2) or a novelty d1 (1). */
+export const MIN_POLYHEDRAL_SIDES = 3;
 
 export type Options =
   | { status: 'ok'; sides: number; options: DieModel[]; note: string | null; suggestions: number[] }
   | { status: 'invalid'; message: string; suggestions: number[] };
 
-const FAMILY_RANK: Record<Family, number> = { platonic: 0, catalan: 1, trapezohedron: 2, bipyramid: 3, long: 4 };
+const FAMILY_RANK: Record<Family, number> = {
+  platonic: 0,
+  catalan: 1,
+  trapezohedron: 2,
+  bipyramid: 3,
+  long: 4,
+  coin: 5,
+  cylinder: 6,
+};
 
 const cache = new Map<string, DieModel>();
 
@@ -37,13 +47,25 @@ export function diceOptions(raw: number): Options {
   }
   const n = raw;
   if (n < MIN_SIDES) {
+    return { status: 'invalid', message: 'A die needs at least 1 side.', suggestions: [1, 6] };
+  }
+  if (n === 1) {
     return {
-      status: 'invalid',
-      message:
-        n === 2
-          ? 'A 2-sided die is a coin. No fair polyhedron has fewer than 3 numbered sides.'
-          : `No fair die can have ${n} side${n === 1 ? '' : 's'}.`,
-      suggestions: [3, 4],
+      status: 'ok',
+      sides: 1,
+      options: [modelFor(CYLINDER_D1_SHAPE)],
+      note:
+        'A novelty d1: a cylinder with its ends cut at opposite slants. The longer side is heavier, so it settles with the 1 on top.',
+      suggestions: [],
+    };
+  }
+  if (n === 2) {
+    return {
+      status: 'ok',
+      sides: 2,
+      options: [modelFor(COIN_SHAPE)],
+      note: 'A d2 is a coin, with 1 on one face and 2 on the other. If it lands on its edge, it’s flipped again.',
+      suggestions: [],
     };
   }
   if (n > MAX_SIDES) {
@@ -55,7 +77,7 @@ export function diceOptions(raw: number): Options {
   }
 
   if (n % 2 === 1) {
-    const suggestions = [n - 1, n + 1].filter(inRange);
+    const suggestions = [n - 1, n + 1].filter((k) => k >= MIN_POLYHEDRAL_SIDES && inRange(k));
     return {
       status: 'ok',
       sides: n,

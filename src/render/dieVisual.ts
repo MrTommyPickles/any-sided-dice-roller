@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { fitTextHeight, layoutLabels, type LabelInstance } from '../dice/labels';
 import type { DieModel } from '../dice/model';
+import { CYLINDER_D1 } from '../dice/shapes';
 import { sub, dot } from '../math/vec';
 
 export interface DieStyle {
@@ -38,6 +39,7 @@ export function buildDieVisual(
   model: DieModel,
   { style = DEFAULT_STYLE, maxAtlas = MAX_ATLAS }: BuildOptions = {},
 ): DieVisual {
+  if (model.family === 'cylinder') return buildCylinderVisual(model, style, maxAtlas);
   const layout = layoutLabels(model);
   const measureCanvas = document.createElement('canvas').getContext('2d')!;
   measureCanvas.font = FONT(100);
@@ -171,6 +173,125 @@ export function buildDieVisual(
   });
   const edges = new THREE.BufferGeometry();
   edges.setAttribute('position', new THREE.BufferAttribute(edgePositions, 3));
+  const edgeMaterial = new THREE.LineBasicMaterial({ color: style.edge, transparent: true, opacity: 0.55 });
+
+  return {
+    geometry,
+    material,
+    edges,
+    edgeMaterial,
+    dispose() {
+      geometry.dispose();
+      texture.dispose();
+      material.dispose();
+      edges.dispose();
+      edgeMaterial.dispose();
+    },
+  };
+}
+
+/**
+ * The d1 is simulated as a many-faceted solid but drawn smooth: a cylinder (axis z) with its ends
+ * cut at opposite slants, and one "1" upright along the short side, which ends up on top.
+ */
+function buildCylinderVisual(model: DieModel, style: DieStyle, maxAtlas: number): DieVisual {
+  // It rolls on spheres of the full radius (see CYLINDER_D1), so draw it at that radius.
+  const { radius, halfLength, slope } = CYLINDER_D1;
+  // The solid was shifted to put its centre of mass at the origin; the ring of vertices is
+  // symmetric, so its mean gives the axis position in this frame.
+  const { vertices } = model.solid;
+  const axisY = vertices.reduce((s, v) => s + v[1], 0) / vertices.length;
+  const endZ = (y: number) => halfLength - slope * y; // y relative to the axis
+  const maxZ = endZ(-radius);
+  const shortZ = endZ(radius);
+
+  // Texture: u runs once round the circumference with the 1 (at +y) in the middle; v runs along
+  // z from -maxZ to +maxZ, so the print isn't stretched where the ends slant.
+  const width = Math.min(1024, maxAtlas);
+  const height = Math.round((width * 2 * maxZ) / (2 * Math.PI * radius));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = style.body;
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = style.ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = FONT(Math.round(height * (shortZ / maxZ) * 0.55));
+  ctx.fillText('1', width / 2, height / 2);
+
+  const segments = 64;
+  const positions: number[] = [];
+  const normalsOut: number[] = [];
+  const uvs: number[] = [];
+  const index: number[] = [];
+  const ring = (i: number) => {
+    const a = Math.PI / 2 - Math.PI + (2 * Math.PI * i) / segments; // starts opposite the 1
+    return { a, c: Math.cos(a), s: Math.sin(a) };
+  };
+  for (let i = 0; i <= segments; i++) {
+    const { c, s } = ring(i);
+    const z = endZ(radius * s);
+    for (const zz of [-z, z]) {
+      positions.push(radius * c, axisY + radius * s, zz);
+      normalsOut.push(c, s, 0);
+      uvs.push(i / segments, (zz + maxZ) / (2 * maxZ));
+    }
+    if (i < segments) {
+      const k = i * 2;
+      index.push(k, k + 2, k + 3, k, k + 3, k + 1);
+    }
+  }
+  // Oval end caps, textured with a blank corner of the canvas. The +z end is the plane
+  // z = halfLength − slope·y, so its outward normal is (0, slope, 1); the -z end mirrors it.
+  const blank = [2 / width, 1 - 2 / height];
+  for (const sign of [-1, 1]) {
+    const n = new THREE.Vector3(0, slope, sign).normalize();
+    const centre = positions.length / 3;
+    positions.push(0, axisY, sign * halfLength);
+    normalsOut.push(n.x, n.y, n.z);
+    uvs.push(blank[0], blank[1]);
+    for (let i = 0; i <= segments; i++) {
+      const { c, s } = ring(i);
+      positions.push(radius * c, axisY + radius * s, sign * endZ(radius * s));
+      normalsOut.push(n.x, n.y, n.z);
+      uvs.push(blank[0], blank[1]);
+      if (i < segments) {
+        const k = centre + 1 + i;
+        if (sign > 0) index.push(centre, k, k + 1);
+        else index.push(centre, k + 1, k);
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normalsOut, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(index);
+  geometry.computeBoundingSphere();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  texture.onUpdate = () => {
+    canvas.width = canvas.height = 1;
+  };
+  const material = new THREE.MeshStandardMaterial({ map: texture, roughness: 0.38, metalness: 0.04 });
+
+  // Outline just the two oval rims, a hair outside the surface.
+  const rim: number[] = [];
+  for (const sign of [-1, 1]) {
+    for (let i = 0; i < segments; i++) {
+      for (const j of [i, i + 1]) {
+        const { c, s } = ring(j);
+        const r = radius * 1.002;
+        rim.push(r * c, axisY + r * s, sign * (endZ(radius * s) + 0.002));
+      }
+    }
+  }
+  const edges = new THREE.BufferGeometry();
+  edges.setAttribute('position', new THREE.Float32BufferAttribute(rim, 3));
   const edgeMaterial = new THREE.LineBasicMaterial({ color: style.edge, transparent: true, opacity: 0.55 });
 
   return {

@@ -1,6 +1,6 @@
 # Any-Sided Dice Roller
 
-A three.js + cannon-es dice roller for any number of sides from 3 to 120, using only fair dice.
+A three.js + cannon-es dice roller for any number of sides from 1 to 120, using only fair dice (plus one novelty d1).
 
 ```sh
 npm install
@@ -18,10 +18,16 @@ a symmetry of the solid. Every convex isohedral polyhedron has an even number of
 | --- | --- |
 | Even, 4–120 | A closed isohedral die. The default is the roundest choice: a Platonic solid if one exists, else a Catalan solid, else a trapezohedron, else a bipyramid. The dropdown lists the rest. |
 | Odd, 3–119 | A **long die**: an n-sided prism with pointed ends that it can't rest on. Read the number along the top edge. The app explains why, and offers n−1 / n+1. |
-| Other input | Advice plus suggested numbers (2 is a coin; the maximum is 120). |
+| 2 | A **coin** (a thin 40-sided prism). If it lands on its rim, it is flipped again. |
+| 1 | A novelty **d1**: a cylinder with its ends cut at opposite 45° slants, weighted toward its long side, so it rolls to rest with the 1 (on the short side) on top. This is simulated: it rolls on its round side, has rolling resistance, and is helped off a dead balance with the long side up. If it stands on an end, it is tipped over. |
+| Other input | Advice plus suggested numbers (the maximum is 120). |
 
 Shapes are filtered out when two faces would show their number in the same place, such as
 odd-sided bipyramids, which have a vertex on top.
+
+A single die is always full size. As more are added, they all shrink just enough that together
+they cover about 12% of the table (never below 45% size), so a full set of eight isn't crowded.
+Ordinary dice stay full size up to three or four.
 
 ## How fairness is ensured
 
@@ -43,6 +49,13 @@ odd-sided bipyramids, which have a vertex on top.
   (resolution, then shadows). Physics that can't keep up, mostly many dice with many faces
   colliding, pauses the roll and offers fewer dice, a reset, or to keep going.
 - If the page dies mid-roll, the next load says so and starts on low graphics.
+
+## Controls
+
+- Roll with the button, Space, or by dragging a die and flicking it.
+- Each die locks in place as soon as it lands on a value and shows its number right away. Locked
+  dice can't be knocked by the others. Dragging one die after a roll re-rolls just that die.
+- Zoom by pinching or scrolling (or +, -, and 0 to reset). Once zoomed, drag the table to pan. Double-tap or press "Reset view" to see the whole table again.
 
 ## Layout
 

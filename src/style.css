@@ -256,6 +256,31 @@ input[aria-invalid='true'] {
   }
 }
 
+@media (hover: hover) {
+  .touch-only {
+    display: none;
+  }
+}
+
+.reset-view {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.reset-view[hidden] {
+  display: none;
+}
+
 .result {
   min-height: 3.2em;
   padding: 10px 12px;
