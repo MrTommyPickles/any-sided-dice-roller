@@ -4,6 +4,7 @@ import { diceOptions, MAX_SIDES, MIN_SIDES } from './dice/catalog';
 import type { DieModel } from './dice/model';
 import { buildDieVisual, type DieVisual } from './render/dieVisual';
 import { DiceTable } from './sim/table';
+import { Watchdog } from './sim/watchdog';
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = el<HTMLCanvasElement>('scene');
@@ -20,15 +21,57 @@ const historyList = el<HTMLOListElement>('history');
 const historyToggle = el<HTMLButtonElement>('history-toggle');
 const historyCount = el('history-count');
 const badges = el('badges');
+const notice = el('notice');
+const noticeText = el('notice-text');
+const noticeButtons = el('notice-buttons');
 
 /** Phones and tablets: far less GPU memory than a desktop, so keep textures small. */
 const lowMemory = window.matchMedia('(pointer: coarse)').matches;
 /** Bottom-sheet layout; must match the media query in style.css. */
 const sheetLayout = window.matchMedia('(orientation: portrait) and (max-width: 760px)');
 
+/** localStorage that tolerates being unavailable (private browsing, storage disabled). */
+const store = {
+  get: (key: string) => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set: (key: string, value: string) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* ignore */
+    }
+  },
+  remove: (key: string) => {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+// ---------- Crash detection ----------
+// While dice are moving we leave a marker in storage and clear it when they stop or the page is
+// closed normally. If it's still there on the next load, the page died mid-roll.
+const BUSY_KEY = 'any-sided-dice-busy-v1';
+const QUALITY_KEY = 'any-sided-dice-quality-v1';
+const crashedWhile: string | null = (() => {
+  try {
+    const m = JSON.parse(store.get(BUSY_KEY) ?? 'null') as { label: string; t: number } | null;
+    return m && Date.now() - m.t < 10 * 60_000 ? m.label : null;
+  } catch {
+    return null;
+  }
+})();
+store.remove(BUSY_KEY);
+
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 const maxAtlas = Math.min(renderer.capabilities.maxTextureSize, lowMemory ? 2048 : 4096);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -47,6 +90,38 @@ sun.shadow.mapSize.setScalar(lowMemory ? 1024 : 2048);
 Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 10, bottom: -10, near: 1, far: 40 });
 sun.shadow.bias = -0.0005;
 scene.add(sun);
+
+/** Frames still to draw while nothing is moving; the loop skips rendering at 0. */
+let redraw = 0;
+const requestRender = () => {
+  redraw = 2;
+};
+
+// ---------- Graphics quality ----------
+/** Lowest first. The watchdog steps down a level when frames are slow. */
+const QUALITY = [
+  { name: 'low', pixelRatio: 1, shadows: false },
+  { name: 'medium', pixelRatio: 1.5, shadows: true },
+  { name: 'high', pixelRatio: 2, shadows: true },
+] as const;
+const HIGH = QUALITY.length - 1;
+/** Phones start at medium: the difference is hard to see on a small screen, the cost isn't. */
+const defaultQuality = lowMemory ? 1 : HIGH;
+let quality = Number(store.get(QUALITY_KEY) ?? defaultQuality);
+if (!(quality >= 0 && quality <= HIGH)) quality = defaultQuality;
+if (crashedWhile) {
+  quality = 0;
+  store.set(QUALITY_KEY, '0');
+}
+
+function setQuality(q: number) {
+  quality = q;
+  const level = QUALITY[q];
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, level.pixelRatio));
+  sun.castShadow = level.shadows;
+  requestRender();
+}
+setQuality(quality);
 
 const table = new DiceTable();
 const { x: BX, z: BZ } = table.bounds;
@@ -112,6 +187,7 @@ function resize() {
   }
   camera.setViewOffset(w, h, -offX / 2, offY / 2, w, h);
   camera.updateProjectionMatrix();
+  requestRender();
 }
 window.addEventListener('resize', resize);
 // The panel changes size as advice, results and history come and go.
@@ -160,6 +236,7 @@ canvas.addEventListener('webglcontextrestored', () => {
   if (!currentModel) return;
   const v = visualFor(currentModel);
   for (const g of dieObjects) applyVisual(g, v);
+  requestRender();
 });
 
 function setDice(model: DieModel, count: number) {
@@ -187,7 +264,89 @@ function setDice(model: DieModel, count: number) {
     return b;
   });
   showResult(null);
+  hideNotice();
+  // New settings: start watching afresh (and skip the shader compile / texture upload frames).
+  watchdog.allowSlow = false;
+  watchdog.warmUp();
+  requestRender();
 }
+
+// ---------- Notices & performance ----------
+const watchdog = new Watchdog();
+
+function showNotice(text: string, actions: [label: string, run: () => void][]) {
+  notice.hidden = false;
+  noticeText.textContent = text;
+  noticeButtons.replaceChildren(
+    ...actions.map(([label, run]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        hideNotice();
+        run();
+      });
+      return b;
+    }),
+  );
+}
+
+function hideNotice() {
+  notice.hidden = true;
+}
+
+/** e.g. "d20" or "8 × d120". */
+function diceLabel() {
+  const n = table.dice.length;
+  return `${n > 1 ? `${n} × ` : ''}d${currentModel?.sides ?? '?'}`;
+}
+
+/** Stop a roll the device can't keep up with, and let the user pick what to do. */
+function haltForPerformance() {
+  table.halt();
+  markBusy(false);
+  showResult('halted');
+  requestRender();
+  const count = table.dice.length;
+  const actions: [string, () => void][] = [];
+  if (count > 1) {
+    actions.push([
+      'Fewer dice',
+      () => {
+        countInput.value = String(Math.max(1, Math.floor(count / 2)));
+        applyShape();
+      },
+    ]);
+  }
+  actions.push(
+    ['Reset dice', () => currentModel && setDice(currentModel, count)],
+    [
+      'Keep going',
+      () => {
+        watchdog.allowSlow = true;
+        table.resume();
+        showResult('rolling');
+      },
+    ],
+  );
+  showNotice(
+    `Paused: this device can't keep up with ${diceLabel()}. Try fewer dice or fewer sides, or keep going (the page may freeze).`,
+    actions,
+  );
+}
+
+let busyMarked = false;
+function markBusy(on: boolean) {
+  if (on === busyMarked) return;
+  busyMarked = on;
+  if (on) store.set(BUSY_KEY, JSON.stringify({ label: diceLabel(), t: Date.now() }));
+  else store.remove(BUSY_KEY);
+}
+// Leaving the page (or switching apps) isn't a crash.
+window.addEventListener('pagehide', () => markBusy(false));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) markBusy(false);
+});
 
 // ---------- Panel ----------
 let pendingTimer = 0;
@@ -290,6 +449,7 @@ function roll() {
   // A side count still waiting on its debounce should apply before this roll.
   if (pendingTimer) applySides();
   if (!currentModel || rollButton.disabled) return;
+  hideNotice();
   table.roll();
   showResult('rolling');
 }
@@ -353,11 +513,13 @@ historyToggle.addEventListener('click', () =>
 setHistoryOpen(!sheetLayout.matches);
 sheetLayout.addEventListener('change', () => setHistoryOpen(!sheetLayout.matches));
 
-function showResult(state: null | 'rolling' | number[]) {
+function showResult(state: null | 'rolling' | 'halted' | number[]) {
   if (state === null) {
     resultBox.innerHTML = `<span class="muted">${currentModel ? `${currentModel.name}. Ready to roll.` : ''}</span>`;
   } else if (state === 'rolling') {
     resultBox.innerHTML = '<span class="muted">Rolling…</span>';
+  } else if (state === 'halted') {
+    resultBox.innerHTML = '<span class="muted">Paused</span>';
   } else {
     const total = state.reduce((a, b) => a + b, 0);
     resultBox.innerHTML =
@@ -439,10 +601,40 @@ canvas.addEventListener('pointercancel', endDrag);
 const timer = new THREE.Timer();
 const projected = new THREE.Vector3();
 
-function frame() {
-  timer.update();
+let lastFrameAt = 0;
+let drewLastFrame = false;
+
+function frame(now: number) {
+  requestAnimationFrame(frame);
+  timer.update(now);
   const dt = Math.min(timer.getDelta(), 1 / 30);
-  table.step(dt);
+  const frameMs = drewLastFrame ? now - lastFrameAt : null;
+  lastFrameAt = now;
+
+  // Only step and draw while something is changing; an idle table costs nothing.
+  const simulating = table.simulating;
+  let stepMs: number | null = null;
+  if (simulating) {
+    const t0 = performance.now();
+    table.step(dt);
+    stepMs = performance.now() - t0;
+  }
+  markBusy(table.simulating);
+  drewLastFrame = simulating || redraw > 0;
+  if (!drewLastFrame) return;
+  if (!simulating) redraw--;
+  draw();
+
+  const action = watchdog.sample(frameMs, stepMs, quality > 0);
+  if (action === 'halt') {
+    haltForPerformance();
+  } else if (action === 'lower-quality') {
+    setQuality(quality - 1);
+    console.info(`Graphics quality lowered to ${QUALITY[quality].name} to keep up.`);
+  }
+}
+
+function draw() {
   table.dice.forEach((d, i) => {
     const o = dieObjects[i];
     o.position.set(d.body.position.x, d.body.position.y, d.body.position.z);
@@ -462,7 +654,6 @@ function frame() {
     b.style.top = `${((1 - projected.y) / 2) * window.innerHeight}px`;
   });
   renderer.render(scene, camera);
-  requestAnimationFrame(frame);
 }
 
 sidesInput.min = String(MIN_SIDES);
@@ -470,4 +661,19 @@ sidesInput.max = String(MAX_SIDES);
 resize();
 renderHistory();
 applySides();
+if (crashedWhile) {
+  showNotice(
+    `The page seems to have crashed while rolling ${crashedWhile}, so graphics are now on low. If it happens again, try fewer dice or fewer sides.`,
+    [
+      ['OK', () => {}],
+      [
+        'Restore graphics',
+        () => {
+          store.remove(QUALITY_KEY);
+          setQuality(defaultQuality);
+        },
+      ],
+    ],
+  );
+}
 requestAnimationFrame(frame);

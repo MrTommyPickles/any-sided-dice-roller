@@ -46,4 +46,22 @@ describe('dice table', () => {
       }
     }
   });
+
+  it('freezes when halted and settles after resuming', () => {
+    const t = new DiceTable(seededRng(5));
+    let results: number[] | null = null;
+    t.onSettled = (v) => (results = v);
+    t.setDice(model(20), 2);
+    t.roll();
+    for (let i = 0; i < 10; i++) t.step(1 / 60);
+    t.halt();
+    expect(t.simulating).toBe(false);
+    const frozen = t.dice.map((d) => d.body.position.clone());
+    for (let i = 0; i < 60; i++) t.step(1 / 60);
+    t.dice.forEach((d, i) => expect(d.body.position.almostEquals(frozen[i], 1e-9)).toBe(true));
+    t.resume();
+    expect(t.phase).toBe('rolling');
+    for (let i = 0; i < 60 * 30 && !results; i++) t.step(1 / 60);
+    expect(results).toHaveLength(2);
+  });
 });

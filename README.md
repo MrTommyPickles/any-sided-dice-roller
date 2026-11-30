@@ -36,6 +36,14 @@ odd-sided bipyramids, which have a vertex on top.
   - Damping is isotropic, so it can't favour a face.
   - Cocked dice are re-tossed.
 
+## Performance
+
+- The scene is only drawn while dice move (or the view changes), so an idle table costs nothing.
+- `src/sim/watchdog.ts` watches frame and physics times. Slow frames lower graphics quality
+  (resolution, then shadows). Physics that can't keep up, mostly many dice with many faces
+  colliding, pauses the roll and offers fewer dice, a reset, or to keep going.
+- If the page dies mid-roll, the next load says so and starts on low graphics.
+
 ## Layout
 
 - `src/math`: vectors and point groups

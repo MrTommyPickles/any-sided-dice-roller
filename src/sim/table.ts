@@ -4,7 +4,7 @@ import { readDie, type DieModel } from '../dice/model';
 import type { V3 } from '../math/vec';
 import { cryptoRng, randomQuaternion, type Rng } from './random';
 
-export type Phase = 'idle' | 'held' | 'rolling' | 'settled';
+export type Phase = 'idle' | 'held' | 'rolling' | 'settled' | 'halted';
 
 export interface Die {
   body: CANNON.Body;
@@ -125,7 +125,33 @@ export class DiceTable {
     this.startRolling();
   }
 
+  /** Whether the dice are moving (or held) and the world needs stepping. */
+  get simulating(): boolean {
+    return this.phase === 'rolling' || this.phase === 'held';
+  }
+
+  /** Freeze the dice where they are, e.g. because the device can't keep up. */
+  halt(): void {
+    if (this.grab) {
+      this.world.removeConstraint(this.grab.constraint);
+      this.restoreDamping(this.grab.die.body);
+      this.grab = null;
+    }
+    for (const d of this.dice) {
+      d.body.velocity.setZero();
+      d.body.angularVelocity.setZero();
+      d.value = null;
+    }
+    this.phase = 'halted';
+  }
+
+  /** Continue a halted roll. */
+  resume(): void {
+    if (this.phase === 'halted') this.startRolling();
+  }
+
   step(dt: number): void {
+    if (this.phase === 'halted') return;
     this.world.step(FIXED_STEP, dt, 10);
     if (this.phase !== 'rolling') return;
     // Bodies touching something other than the floor (a wall or another die).
