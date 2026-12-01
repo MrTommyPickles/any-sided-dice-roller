@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { diceOptions } from '../dice/catalog';
 import type { DieModel } from '../dice/model';
 import { seededRng } from './random';
-import { diceScale, DiceTable, faceDownQuaternion } from './table';
+import { diceScale, diceScaleRange, DiceTable, faceDownQuaternion } from './table';
 import { TABLE_SHAPES, TableOutline } from './tableShape';
 
 const model = (n: number, id?: string): DieModel => {
@@ -148,6 +148,46 @@ describe('dice scale', () => {
     }
     // A few dice of an ordinary shape stay full size.
     expect(diceScale(model(20), 3, area)).toBe(1);
+  });
+
+  it('lets the player resize dice within limits', () => {
+    for (const m of shapes()) {
+      for (const n of [1, 3, 8]) {
+        const r = diceScaleRange(m, n, area);
+        expect(r.min, m.id).toBe(0.45);
+        expect(r.max, m.id).toBeLessThanOrEqual(1.5);
+        expect(r.max, m.id).toBeGreaterThanOrEqual(r.auto);
+        expect(r.auto, m.id).toBeGreaterThanOrEqual(r.min);
+        expect(diceScale(m, n, area, 1)).toBe(r.auto);
+        expect(diceScale(m, n, area, 0.01)).toBe(r.min);
+        expect(diceScale(m, n, area, 100)).toBe(r.max);
+        // Where the automatic size isn't clamped, the dice cover 12% of the table at it, and the
+        // covered area grows with the square of the size: at their largest, at most 30%.
+        if (r.auto > r.min && r.auto < 1) {
+          expect(0.12 * (r.max / r.auto) ** 2, m.id).toBeLessThanOrEqual(0.3 + 1e-9);
+        }
+      }
+    }
+  });
+
+  it.each([
+    ['largest', 100],
+    ['smallest', 0.01],
+  ])('rolls the %s dice on every table', (_, size) => {
+    for (const { id } of TABLE_SHAPES) {
+      for (const [n, count] of [[20, 8], [6, 1]]) {
+        const t = new DiceTable(seededRng(count + n), id);
+        t.size = size;
+        t.setDice(model(n), count);
+        expect(t.scale).toBe(size > 1 ? t.scaleRange.max : t.scaleRange.min);
+        let results: number[] | null = null;
+        t.onSettled = (v) => (results = v);
+        t.roll(count % 2 ? [-1, 0] : [0, 1]);
+        for (let i = 0; i < 60 * 30 && !results; i++) t.step(1 / 60);
+        expect(results, `${id} d${n}x${count}`).toHaveLength(count);
+        for (const d of t.dice) expect(t.outline.inset([d.body.position.x, d.body.position.z])).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('builds the physics at that size', () => {

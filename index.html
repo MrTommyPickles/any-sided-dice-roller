@@ -42,6 +42,14 @@
           <span id="table-label" class="label">Table</span>
           <div id="table-shapes" class="segmented" role="radiogroup" aria-labelledby="table-label"></div>
         </div>
+        <div class="field field-size">
+          <label for="size">Size</label>
+          <div class="slider">
+            <input id="size" type="range" min="45" max="150" step="5" value="100" list="size-marks" />
+            <output id="size-value" for="size">100%</output>
+          </div>
+          <datalist id="size-marks"><option value="100"></option></datalist>
+        </div>
       </div>
 
       <div id="advice" class="advice" hidden>

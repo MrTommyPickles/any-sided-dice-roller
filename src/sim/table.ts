@@ -87,6 +87,10 @@ export class DiceTable {
   private shape: CANNON.ConvexPolyhedron | null = null;
   /** Size of the dice relative to their model (below 1 when many share the table). */
   scale = 1;
+  /** The player's size for the dice, relative to the automatic one (1). Applied by setDice. */
+  size = 1;
+  /** The sizes the dice could have, for the current model and count. */
+  scaleRange: ScaleRange = { auto: 1, min: 1, max: 1 };
   /** The model's geometry at `scale`. */
   private vertices: V3[] = [];
   private offsets: number[] = [];
@@ -152,7 +156,8 @@ export class DiceTable {
     for (const d of this.dice) this.world.removeBody(d.body);
     this.model = model;
     // Shrink crowded dice. Everything physical uses this scaled copy of the geometry.
-    const s = diceScale(model, count, this.outline.area);
+    this.scaleRange = diceScaleRange(model, count, this.outline.area);
+    const s = diceScale(model, count, this.outline.area, this.size);
     this.scale = s;
     this.vertices = model.solid.vertices.map(([x, y, z]): V3 => [x * s, y * s, z * s]);
     this.offsets = model.solid.offsets.map((o) => o * s);
@@ -721,23 +726,42 @@ export function faceDownQuaternion(n: V3): CANNON.Quaternion {
 
 /** Share of the table that resting dice may cover before they are shrunk to fit. */
 const CROWD_FRACTION = 0.12;
-/** Never shrink dice below this, or the numbers get too small to read. */
+/** Never shrink dice below this, or their shape and numbers get too small to make out. */
 const MIN_SCALE = 0.45;
+/** However large the player makes them, dice cover at most this share of the table... */
+const MAX_CROWD_FRACTION = 0.3;
+/** ...and are never more than this much larger than the model. */
+const MAX_SCALE = 1.5;
+
+/** The automatic size for some dice, and how far the player may shrink or grow them from it. */
+export interface ScaleRange {
+  auto: number;
+  min: number;
+  max: number;
+}
 
 /**
- * Size for `count` dice of `model`, so that together they cover at most CROWD_FRACTION of the
- * table (never larger than the model). A die's footprint is the area of its outline seen from
- * above while resting on a numbered face, which doesn't depend on how it is turned.
+ * Sizes for `count` dice of `model`. The automatic size has them cover at most CROWD_FRACTION of
+ * the table (never larger than the model); the player may go down to MIN_SCALE, or up until they
+ * cover MAX_CROWD_FRACTION. A die's footprint is the area of its outline seen from above while
+ * resting on a numbered face, which doesn't depend on how it is turned.
  */
-export function diceScale(model: DieModel, count: number, tableArea: number): number {
+export function diceScaleRange(model: DieModel, count: number, tableArea: number): ScaleRange {
   const q = faceDownQuaternion(model.solid.normals[model.valueFaces[0]]);
   const outline = model.solid.vertices.map((v): [number, number] => {
     const w = q.vmult(new CANNON.Vec3(...v));
     return [w.x, w.z];
   });
   const footprint = hullArea(outline);
-  const budget = CROWD_FRACTION * tableArea;
-  return Math.min(1, Math.max(MIN_SCALE, Math.sqrt(budget / (count * footprint))));
+  const fit = (share: number) => Math.sqrt((share * tableArea) / (count * footprint));
+  const auto = Math.min(1, Math.max(MIN_SCALE, fit(CROWD_FRACTION)));
+  return { auto, min: MIN_SCALE, max: Math.max(auto, Math.min(MAX_SCALE, fit(MAX_CROWD_FRACTION))) };
+}
+
+/** Size for `count` dice of `model`: the automatic size times `size`, kept within its range. */
+export function diceScale(model: DieModel, count: number, tableArea: number, size = 1): number {
+  const r = diceScaleRange(model, count, tableArea);
+  return Math.min(r.max, Math.max(r.min, r.auto * size));
 }
 
 /** Area of the convex hull of 2D points (monotone chain). */

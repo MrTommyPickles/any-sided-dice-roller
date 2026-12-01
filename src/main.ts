@@ -62,6 +62,7 @@ const store = {
 const BUSY_KEY = 'any-sided-dice-busy-v1';
 const QUALITY_KEY = 'any-sided-dice-quality-v1';
 const TABLE_KEY = 'any-sided-dice-table-v1';
+const SIZE_KEY = 'any-sided-dice-size-v1';
 const crashedWhile: string | null = (() => {
   try {
     const m = JSON.parse(store.get(BUSY_KEY) ?? 'null') as { label: string; t: number } | null;
@@ -126,6 +127,10 @@ function setQuality(q: number) {
 setQuality(quality);
 
 const table = new DiceTable(undefined, tableShape(store.get(TABLE_KEY)).id);
+{
+  const size = Number(store.get(SIZE_KEY) ?? 1);
+  if (size > 0 && size < 10) table.size = size;
+}
 
 // ---------- Table top ----------
 const feltMat = new THREE.MeshStandardMaterial({ color: '#1d6b52', roughness: 0.95 });
@@ -340,6 +345,7 @@ function setDice(model: DieModel, count: number) {
     return g;
   });
   table.setDice(model, count);
+  showSize();
   // The table shrinks dice when many share it; draw them at the same size.
   for (const g of dieObjects) g.scale.setScalar(table.scale);
   badgeLift = Math.max(...model.solid.vertices.map((p) => Math.hypot(...p))) * table.scale + 0.25;
@@ -402,6 +408,39 @@ tablePicker.addEventListener('keydown', (e) => {
   const next = TABLE_SHAPES[(i + step + TABLE_SHAPES.length) % TABLE_SHAPES.length];
   chooseTable(next.id);
   tableButtons.find((b) => b.dataset.table === next.id)?.focus();
+});
+
+// ---------- Dice size ----------
+const sizeInput = el<HTMLInputElement>('size');
+const sizeValue = el('size-value');
+let sizeFrame = 0;
+
+/**
+ * Show the dice size as a percentage of the automatic one (100%), on a slider spanning what this
+ * many dice of this shape may be: never too small to make out, never too crowded for the table.
+ */
+function showSize() {
+  const { auto, min, max } = table.scaleRange;
+  const lo = Math.ceil((min / auto) * 20) * 5;
+  const hi = Math.floor((max / auto) * 20) * 5;
+  sizeInput.min = String(Math.min(lo, 100));
+  sizeInput.max = String(Math.max(hi, 100));
+  sizeInput.disabled = lo >= hi;
+  // To the slider's 5% steps (the browser keeps it within min and max).
+  sizeInput.value = String(Math.round((table.scale / auto) * 20) * 5);
+  sizeValue.textContent = `${sizeInput.value}%`;
+}
+
+sizeInput.addEventListener('input', () => {
+  // Remember the choice as asked for, even where this many dice can't go that far.
+  table.size = Number(sizeInput.value) / 100;
+  store.set(SIZE_KEY, String(table.size));
+  sizeValue.textContent = `${sizeInput.value}%`;
+  // Rebuild once per frame while dragging.
+  cancelAnimationFrame(sizeFrame);
+  sizeFrame = requestAnimationFrame(() => {
+    if (currentModel) setDice(currentModel, table.dice.length);
+  });
 });
 
 // ---------- Notices & performance ----------

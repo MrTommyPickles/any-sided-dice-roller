@@ -212,6 +212,30 @@ input[aria-invalid='true'] {
   stroke-linejoin: round;
 }
 
+.slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.2em;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+input[type='range'] {
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.slider output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
 .advice {
   border: 1px solid rgba(250, 204, 21, 0.35);
   background: var(--warn-bg);
@@ -572,7 +596,8 @@ input[aria-invalid='true'] {
     grid-template-areas:
       'sides count'
       'shape shape'
-      'table table';
+      'table table'
+      'size size';
     gap: 8px 12px;
   }
 
@@ -597,6 +622,15 @@ input[aria-invalid='true'] {
   .field-table {
     grid-area: table;
     grid-template-columns: 44px 1fr;
+  }
+
+  .field-size {
+    grid-area: size;
+    grid-template-columns: 44px 1fr;
+  }
+
+  input[type='range'] {
+    height: 32px;
   }
 
   .segmented button {

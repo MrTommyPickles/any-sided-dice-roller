@@ -59,6 +59,8 @@ Ordinary dice stay full size up to three or four.
 - Zoom by pinching or scrolling (or +, -, and 0 to reset). Once zoomed, drag the table to pan. Double-tap or press "Reset view" to see the whole table again.
 - Pick a table: rectangle, hexagon (the bestagon), octagon, or round. All have about the same
   area, so dice are the same size on each. The choice is remembered.
+- Size sets the dice larger or smaller than the automatic size (100%). The range depends on the
+  dice: never so small their shape is hard to make out, never so large they crowd the table.
 
 ## Layout
 
