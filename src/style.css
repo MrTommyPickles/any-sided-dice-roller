@@ -88,7 +88,8 @@ h1 {
   min-width: 0;
 }
 
-label {
+label,
+.label {
   color: var(--muted);
   font-size: 0.9rem;
 }
@@ -166,6 +167,51 @@ input[aria-invalid='true'] {
   background: #22304f;
 }
 
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  min-width: 0;
+}
+
+.segmented button {
+  min-height: 40px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-left-width: 0;
+  background: #0f172a;
+  color: var(--muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.segmented button:first-child {
+  border-left-width: 1px;
+  border-radius: 8px 0 0 8px;
+}
+
+.segmented button:last-child {
+  border-radius: 0 8px 8px 0;
+}
+
+.segmented button[aria-checked='true'] {
+  background: #1d3b6e;
+  color: var(--text);
+}
+
+.segmented svg {
+  width: 30px;
+  height: 22px;
+}
+
+.segmented polygon {
+  fill: currentColor;
+  fill-opacity: 0.25;
+  stroke: currentColor;
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+}
+
 .advice {
   border: 1px solid rgba(250, 204, 21, 0.35);
   background: var(--warn-bg);
@@ -234,8 +280,13 @@ input[aria-invalid='true'] {
     background: rgba(250, 204, 21, 0.15);
   }
 
-  .stepper button:hover {
+  .stepper button:hover,
+  .segmented button:hover {
     background: #1c2a47;
+  }
+
+  .segmented button[aria-checked='true']:hover {
+    background: #22457d;
   }
 
   .roll:hover:not(:disabled) {
@@ -520,7 +571,8 @@ input[aria-invalid='true'] {
     grid-template-columns: 1fr 1fr;
     grid-template-areas:
       'sides count'
-      'shape shape';
+      'shape shape'
+      'table table';
     gap: 8px 12px;
   }
 
@@ -542,7 +594,17 @@ input[aria-invalid='true'] {
     grid-template-columns: 44px 1fr;
   }
 
-  label {
+  .field-table {
+    grid-area: table;
+    grid-template-columns: 44px 1fr;
+  }
+
+  .segmented button {
+    min-height: 36px;
+  }
+
+  label,
+  .label {
     font-size: 0.85rem;
   }
 

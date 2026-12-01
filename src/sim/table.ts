@@ -4,6 +4,7 @@ import { readDie, type DieModel } from '../dice/model';
 import type { Roller } from '../dice/shapes';
 import type { V3 } from '../math/vec';
 import { cryptoRng, randomQuaternion, type Rng } from './random';
+import { RIM_HEIGHT, tableShape, TableOutline, type P2, type TableId } from './tableShape';
 
 export type Phase = 'idle' | 'held' | 'rolling' | 'settled' | 'halted';
 
@@ -16,9 +17,37 @@ export interface Die {
   righting: { from: CANNON.Quaternion; to: CANNON.Quaternion; t: number } | null;
   /** Settled with a value: frozen in place so other dice can't knock it (see lock). */
   locked: boolean;
+  /**
+   * What the die passes through for now: the walls while it is tossed in over the rim; the walls
+   * and other dice while it hops out of a spot it was wedged in; then, once it is back over the
+   * felt, just the other dice until it is clear of them (see setThrough).
+   */
+  through: 'walls' | 'all' | 'dice' | null;
+  /** How long it has been passing through things. */
+  throughTime: number;
 }
 
 const GRAVITY = -40;
+/** Collision groups, so a die can pass through the walls, or the walls and other dice, for a while. */
+const WALL_GROUP = 2;
+const DICE_GROUP = 4;
+/** A hopping die gets solid again by now even if it is still near another (they'll push apart). */
+const MAX_HOP_THROUGH_TIME = 1.5;
+/**
+ * The toss: dice start THROW_OUT beyond the near edge, THROW_HEIGHT up, and first touch down
+ * THROW_LAND of the way from the centre to the near edge, moving across the table at about
+ * THROW_SPEED. Low and flat, like a real throw: dice dropped steeply just bounce in place.
+ */
+const THROW_OUT = 1;
+const THROW_HEIGHT = 1.5;
+const THROW_LAND = 0.8;
+const THROW_SPEED = 12;
+/** How far a tossed die clears the top of the rim. */
+const RIM_CLEARANCE = 0.15;
+/** Forward roll (rad/s) given to each die, as it would roll off the fingers, so it tumbles on landing. */
+const THROW_ROLL = 20;
+/** Spin of a tossed die (rad/s, each axis up to ±THROW_SPIN). Enough to tumble it well, little enough that it doesn't roll away on landing. */
+const THROW_SPIN = 15;
 const FIXED_STEP = 1 / 120;
 const REST_LINEAR = 0.06;
 const REST_ANGULAR = 0.12;
@@ -35,7 +64,7 @@ const RIGHTING_TIME = 0.7;
 /** Fraction of a rolling d1's speed kept per second while it touches the table. */
 const CYLINDER_ROLL_KEEP = 0.04;
 /** A d1 still unsettled this long while leaning on something is hopped clear. */
-const D1_PROPPED_TIME = 2;
+const D1_PROPPED_TIME = 1;
 /** How hard (rad/s²) a d1 balanced heavy-side-up is helped off its tipping point. */
 const D1_TIP_ACCEL = 3;
 /** Stand-in for rolling resistance (cannon-es has none). Isotropic, so it cannot bias a face. */
@@ -43,7 +72,8 @@ export const DAMPING = { linear: 0.1, angular: 0.4, longAngular: 0.8 };
 
 export class DiceTable {
   readonly world: CANNON.World;
-  readonly bounds = { x: 6.5, z: 4 };
+  /** The playing area. Change it with setTable. */
+  outline: TableOutline;
   dice: Die[] = [];
   model: DieModel | null = null;
   phase: Phase = 'idle';
@@ -62,16 +92,21 @@ export class DiceTable {
   private offsets: number[] = [];
   private rollers: Roller[] = [];
   private readonly floor: CANNON.Body;
+  private readonly wallMaterial = new CANNON.Material('wall');
+  private walls: CANNON.Body[] = [];
 
-  constructor(private readonly rng: Rng = cryptoRng) {
+  constructor(private readonly rng: Rng = cryptoRng, table: TableId = 'rectangle') {
     const world = new CANNON.World({ gravity: new CANNON.Vec3(0, GRAVITY, 0) });
     (world.solver as CANNON.GSSolver).iterations = 20;
     world.allowSleep = false;
     this.world = world;
 
     const floorMat = new CANNON.Material('floor');
-    const wallMat = new CANNON.Material('wall');
-    world.addContactMaterial(new CANNON.ContactMaterial(this.diceMaterial, floorMat, { friction: 0.32, restitution: 0.3 }));
+    const wallMat = this.wallMaterial;
+    // cannon-es caps friction per step rather than per second, so in practice dice always grip and
+    // never skid; on landing they catch an edge and lose most of their energy. A livelier bounce
+    // gives them back enough to tumble on, as real dice do.
+    world.addContactMaterial(new CANNON.ContactMaterial(this.diceMaterial, floorMat, { friction: 0.32, restitution: 0.5 }));
     world.addContactMaterial(new CANNON.ContactMaterial(this.diceMaterial, wallMat, { friction: 0.1, restitution: 0.45 }));
     world.addContactMaterial(new CANNON.ContactMaterial(this.diceMaterial, this.diceMaterial, { friction: 0.15, restitution: 0.3 }));
 
@@ -79,22 +114,36 @@ export class DiceTable {
     this.floor = floor;
     floor.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
     world.addBody(floor);
-    const walls: [V3, V3][] = [
-      [[-this.bounds.x, 0, 0], [0, Math.PI / 2, 0]],
-      [[this.bounds.x, 0, 0], [0, -Math.PI / 2, 0]],
-      [[0, 0, -this.bounds.z], [0, 0, 0]],
-      [[0, 0, this.bounds.z], [0, Math.PI, 0]],
-    ];
-    for (const [p, e] of walls) {
-      const wall = new CANNON.Body({ mass: 0, material: wallMat, shape: new CANNON.Plane() });
-      wall.position.set(...p);
-      wall.quaternion.setFromEuler(...e);
-      world.addBody(wall);
-    }
+    this.outline = new TableOutline(tableShape(table));
+    this.buildWalls();
 
     this.hand = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC });
     this.hand.collisionResponse = false;
     world.addBody(this.hand);
+  }
+
+  /**
+   * Switch to another table shape. The dice are rebuilt to suit it: call setDice afterwards,
+   * since a different area can mean a different dice size.
+   */
+  setTable(id: TableId): void {
+    if (id === this.outline.shape.id) return;
+    this.outline = new TableOutline(tableShape(id));
+    this.buildWalls();
+  }
+
+  /** One wall per side of the outline: an infinite plane facing into the table. */
+  private buildWalls(): void {
+    for (const w of this.walls) this.world.removeBody(w);
+    this.walls = this.outline.edges.map((e) => {
+      const wall = new CANNON.Body({ mass: 0, material: this.wallMaterial, shape: new CANNON.Plane() });
+      wall.collisionFilterGroup = WALL_GROUP;
+      wall.position.set((e.a[0] + e.b[0]) / 2, 0, (e.a[1] + e.b[1]) / 2);
+      // A plane's normal is its local +z.
+      wall.quaternion.setFromVectors(new CANNON.Vec3(0, 0, 1), new CANNON.Vec3(e.n[0], 0, e.n[1]));
+      this.world.addBody(wall);
+      return wall;
+    });
   }
 
   /** Replace the dice on the table with `count` copies of `model`, laid out at rest. */
@@ -103,7 +152,7 @@ export class DiceTable {
     for (const d of this.dice) this.world.removeBody(d.body);
     this.model = model;
     // Shrink crowded dice. Everything physical uses this scaled copy of the geometry.
-    const s = diceScale(model, count, this.bounds);
+    const s = diceScale(model, count, this.outline.area);
     this.scale = s;
     this.vertices = model.solid.vertices.map(([x, y, z]): V3 => [x * s, y * s, z * s]);
     this.offsets = model.solid.offsets.map((o) => o * s);
@@ -117,43 +166,146 @@ export class DiceTable {
     this.dice = [];
     for (let i = 0; i < count; i++) {
       const body = new CANNON.Body({ mass: 1, material: this.diceMaterial });
+      body.collisionFilterGroup = DICE_GROUP;
       this.restoreDamping(body);
       body.addShape(this.shape);
       for (const r of this.rollers) body.addShape(new CANNON.Sphere(r.radius), new CANNON.Vec3(...r.center));
       // After every addShape: cannon recomputes inertia from bounding boxes when shapes are added.
       applyInertia(body, inertia);
       this.world.addBody(body);
-      this.dice.push({ body, restTime: 0, unsettledTime: 0, value: null, righting: null, locked: false });
+      this.dice.push({ body, restTime: 0, unsettledTime: 0, value: null, righting: null, locked: false, through: null, throughTime: 0 });
     }
     this.layOut();
     this.phase = 'idle';
   }
 
-  /** Throw every die from the left edge of the table. */
-  roll(): void {
+  /**
+   * Toss every die in from beyond the edge nearest the viewer. `toward` points from the table's
+   * centre toward the viewer, in (x, z). The dice skim in over the rim with some forward roll, land
+   * near that edge, and tumble on across the table from there.
+   */
+  roll(toward: P2 = [0, 1]): void {
     if (!this.model) return;
     this.release();
     for (const d of this.dice) this.unlock(d);
     const rng = this.rng;
     const r = this.boundingRadius();
-    const spacing = 2 * r + 0.15;
-    const perRow = Math.max(1, Math.floor((2 * this.bounds.z - 0.4) / spacing));
+    const spacing = 2 * r + 0.2;
     const count = this.dice.length;
+    const len = Math.hypot(...toward) || 1;
+    const u: P2 = [toward[0] / len, toward[1] / len];
+    const w: P2 = [-u[1], u[0]]; // across the throw
+    const along = (c: P2) => c[0] * u[0] + c[1] * u[1];
+    const across = (c: P2) => c[0] * w[0] + c[1] * w[1];
+    // How far the table reaches toward the viewer, and how far across the middle a die can land.
+    const reach = Math.max(...this.outline.corners.map(along));
+    const span = Math.max(...this.outline.corners.map((c) => Math.abs(across(c))));
+    let room = 0;
+    while (room < span && this.outline.inset([w[0] * room, w[1] * room]) >= r + 0.5) room += 0.05;
+    // The dice fly as one group, in rows across the throw, one row behind another. All share one
+    // velocity, so they keep their spacing in the air and can't knock each other off course.
+    const perRow = Math.max(1, Math.min(count, Math.floor((2 * room) / spacing) + 1));
+    const front = reach + THROW_OUT + r;
+    const starts = this.dice.map((_, i): P2 => {
+      const row = Math.floor(i / perRow);
+      const inRow = Math.min(count - row * perRow, perRow);
+      const side = (i % perRow - (inRow - 1) / 2) * spacing;
+      const back = front + row * spacing;
+      return [u[0] * back + w[0] * side, u[1] * back + w[1] * side];
+    });
+    // Where the front row first touches down: near the near edge, give or take. Moved in until
+    // every die lands well inside (corners and slanted sides can be nearer than the edge ahead).
+    let land = THROW_LAND * reach + (rng() - 0.5) * 1.2;
+    const lat = (rng() - 0.5) * 1.2;
+    const move = (): P2 => [u[0] * (land - front) + w[0] * lat, u[1] * (land - front) + w[1] * lat];
+    const inside = (p: P2, m: P2) => this.outline.inset([p[0] + m[0], p[1] + m[1]]) >= r + 0.3;
+    while (land > -reach && !starts.every((p) => inside(p, move()))) land -= 0.1;
+    if (land <= -reach) land = 0; // can't happen with rows sized to the room above; aim at the middle
+    const [dx, dz] = move();
+    const t = (Math.hypot(dx, dz) / THROW_SPEED) * (0.9 + 0.2 * rng());
+    // As low as possible, but high enough that every die clears the rim until it is over the felt.
+    let y0 = THROW_HEIGHT + r;
+    while (y0 < 12 && !starts.every((p) => this.clearsRim(p, [p[0] + dx, p[1] + dz], y0, t, r))) y0 += 0.1;
+    const g = -GRAVITY;
+    const vy = (r - y0 + 0.5 * g * t * t) / t;
     this.dice.forEach((d, i) => {
-      const row = i % perRow;
-      const layer = Math.floor(i / perRow);
-      const inRow = Math.min(count - layer * perRow, perRow);
       const b = d.body;
-      b.position.set(
-        -this.bounds.x + r + 0.3 + (layer % 2) * spacing,
-        r + 1.5 + layer * spacing,
-        (row - (inRow - 1) / 2) * spacing,
-      );
+      b.position.set(starts[i][0], y0, starts[i][1]);
+      b.velocity.set(dx / t, vy, dz / t);
       b.quaternion.copy(toQuat(randomQuaternion(rng)));
-      b.velocity.set(8 + 5 * rng(), -2 + 4 * rng(), (rng() - 0.5) * 7);
-      b.angularVelocity.set((rng() - 0.5) * 50, (rng() - 0.5) * 50, (rng() - 0.5) * 50);
+      // Random spin, plus forward roll: about the across axis `w`, turning the top toward the far side.
+      const roll = THROW_ROLL * (0.7 + 0.6 * rng());
+      b.angularVelocity.set(
+        (rng() * 2 - 1) * THROW_SPIN + w[0] * roll,
+        (rng() * 2 - 1) * THROW_SPIN,
+        (rng() * 2 - 1) * THROW_SPIN + w[1] * roll,
+      );
+      this.setThrough(d, 'walls');
     });
     this.startRolling();
+  }
+
+  /**
+   * Whether a die thrown from `start` at height `y0`, to touch down at `end` after `t` seconds,
+   * stays clear of the rim until it is wholly inside the table (a radius `r` in from every side).
+   */
+  private clearsRim(start: P2, end: P2, y0: number, t: number, r: number): boolean {
+    const g = -GRAVITY;
+    const vy = (r - y0 + 0.5 * g * t * t) / t;
+    for (let k = 0; k <= 40; k++) {
+      const f = k / 40;
+      const p: P2 = [start[0] + (end[0] - start[0]) * f, start[1] + (end[1] - start[1]) * f];
+      if (this.outline.inset(p) >= r) return true;
+      const tau = f * t;
+      if (y0 + vy * tau - 0.5 * g * tau * tau - r < RIM_HEIGHT + RIM_CLEARANCE) return false;
+    }
+    return true;
+  }
+
+  /** Let a die pass through the walls, or the walls and the other dice (but never the floor). */
+  private setThrough(d: Die, through: Die['through']): void {
+    d.through = through;
+    d.throughTime = 0;
+    const masks = { walls: ~WALL_GROUP, all: ~(WALL_GROUP | DICE_GROUP), dice: ~DICE_GROUP };
+    d.body.collisionFilterMask = through ? masks[through] : -1;
+  }
+
+  /** Make a die solid again once it is clear of what it was passing through. */
+  private checkThrough(d: Die, dt: number): void {
+    if (!d.through) return;
+    d.throughTime += dt;
+    const p = d.body.position;
+    const r = this.boundingRadius();
+    const inset = this.outline.inset([p.x, p.z]);
+    if (d.through === 'walls') {
+      if (inset >= r) {
+        this.setThrough(d, null);
+      } else if (inset > 0 && p.y < r + RIM_HEIGHT) {
+        // Came down overlapping the rim (knocked short in the air): ease it fully onto the felt.
+        const [x, z] = this.outline.clamp([p.x, p.z], r + 0.02);
+        p.x = x;
+        p.z = z;
+        this.setThrough(d, null);
+      }
+      return;
+    }
+    // Hopping: the walls come back as soon as it is over the felt, so it can't roll out through
+    // them; the other dice once it is clear of them (or after a while, when they'll push apart).
+    // (Also if it comes back down still overlapping a wall, e.g. knocked short as it took off.)
+    const landed = d.throughTime > 0.15 && p.y < r + RIM_HEIGHT;
+    if (d.through === 'all' && (inset >= r || landed || d.throughTime > MAX_HOP_THROUGH_TIME)) {
+      if (inset < r) {
+        const [x, z] = this.outline.clamp([p.x, p.z], r + 0.02);
+        p.x = x;
+        p.z = z;
+      }
+      const time = d.throughTime;
+      this.setThrough(d, 'dice');
+      d.throughTime = time;
+    }
+    if (d.through !== 'dice') return;
+    const clear = this.dice.every((o) => o === d || o.body.position.distanceTo(p) >= 2 * r);
+    if (clear || d.throughTime > MAX_HOP_THROUGH_TIME) this.setThrough(d, null);
   }
 
   /** Whether the dice are moving (or held) and the world needs stepping. */
@@ -199,6 +351,7 @@ export class DiceTable {
     let allSettled = true;
     for (const [i, d] of this.dice.entries()) {
       if (d.locked) continue;
+      this.checkThrough(d, dt);
       if (d.righting) {
         this.advanceRighting(d, dt);
         allSettled = false;
@@ -268,6 +421,7 @@ export class DiceTable {
     const die = this.dice[index];
     if (!die) return;
     this.stopRighting(die);
+    this.setThrough(die, null);
     const pivot = die.body.pointToLocalFrame(new CANNON.Vec3(...point));
     this.hand.position.set(...point);
     const constraint = new CANNON.PointToPointConstraint(die.body, pivot, this.hand, new CANNON.Vec3(0, 0, 0), 400);
@@ -433,14 +587,15 @@ export class DiceTable {
     const rng = this.rng;
     const p = d.body.position;
     const r = this.boundingRadius();
-    const mx = Math.max(0, this.bounds.x - r - 0.3);
-    const mz = Math.max(0, this.bounds.z - r - 0.3);
-    let target: [number, number] = [0, 0];
+    const { half } = this.outline;
+    let target: P2 = [0, 0];
     let bestScore = -Infinity;
-    for (let i = 0; i < 24; i++) {
-      const x = (rng() * 2 - 1) * mx;
-      const z = (rng() * 2 - 1) * mz;
-      let score = Math.min(this.bounds.x - Math.abs(x), this.bounds.z - Math.abs(z));
+    for (let i = 0, tries = 0; i < 24 && tries < 200; tries++) {
+      const x = (rng() * 2 - 1) * half.x;
+      const z = (rng() * 2 - 1) * half.z;
+      let score = this.outline.inset([x, z]);
+      if (score < r + 0.3) continue; // too near a wall (or off the table)
+      i++;
       for (const o of this.dice) {
         if (o !== d) score = Math.min(score, Math.hypot(x - o.body.position.x, z - o.body.position.z) - r);
       }
@@ -449,7 +604,9 @@ export class DiceTable {
         target = [x, z];
       }
     }
-    // Ballistic hop: up and over, landing near the target after `flight` seconds.
+    // Ballistic hop: up and over, landing near the target after `flight` seconds. It passes through
+    // whatever it was wedged against (a locked die can't be pushed) until it is clear.
+    this.setThrough(d, 'all');
     const flight = 0.55 + 0.15 * rng();
     d.body.velocity.set((target[0] - p.x) / flight, (-GRAVITY * flight) / 2, (target[1] - p.z) / flight);
     d.body.angularVelocity.set((rng() - 0.5) * 24, (rng() - 0.5) * 24, (rng() - 0.5) * 24);
@@ -460,7 +617,19 @@ export class DiceTable {
   /** Teleport back any die that escaped the table (e.g. tunnelled through a wall). */
   private keepOnTable(d: Die): void {
     const p = d.body.position;
-    if (p.y < -2 || Math.abs(p.x) > this.bounds.x + 1 || Math.abs(p.z) > this.bounds.z + 1) {
+    const r = this.boundingRadius();
+    // A die still flying in starts outside the table. If it is knocked down below the top of the
+    // rim before it gets there, lift it onto the rim and hop it in from where it is.
+    if (d.through === 'walls') {
+      if (this.outline.inset([p.x, p.z]) < 0 && p.y < r + RIM_HEIGHT) {
+        p.y = r + RIM_HEIGHT;
+        this.nudge(d);
+      }
+      return;
+    }
+    // Anything else off the table (e.g. tunnelled through a wall) goes back in from above the middle.
+    if (p.y < -2 || this.outline.inset([p.x, p.z]) < -1) {
+      this.setThrough(d, null);
       p.set(0, 4, 0);
       d.body.velocity.set(0, 0, 0);
       this.nudge(d);
@@ -478,8 +647,8 @@ export class DiceTable {
     const placed = this.dice.map((d) => {
       const f = model.valueFaces[Math.floor(this.rng() * model.valueFaces.length)];
       const q = faceDownQuaternion(model.solid.normals[f]);
-      // Long dice lie along z so a row of them packs tightly in x.
-      if (model.family === 'long') {
+      // Long dice (and the d1) lie along z so a row of them packs tightly in x.
+      if (model.family === 'long' || model.family === 'cylinder') {
         const axis = q.vmult(new CANNON.Vec3(0, 0, 1));
         const yaw = new CANNON.Quaternion().setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.atan2(-axis.x, axis.z));
         q.copy(yaw.mult(q));
@@ -497,7 +666,25 @@ export class DiceTable {
     });
     const cellW = Math.max(...placed.map((p) => p.w)) + 0.35;
     const cellD = Math.max(...placed.map((p) => p.depth)) + 0.35;
-    const cols = Math.max(1, Math.min(n, Math.floor((2 * this.bounds.x - 0.5) / cellW)));
+    // How far the grid's cells stay inside the table with `cols` columns (negative if they poke out).
+    const clearance = (cols: number) => {
+      const rows = Math.ceil(n / cols);
+      let least = Infinity;
+      for (let i = 0; i < n; i++) {
+        const inRow = Math.min(n - Math.floor(i / cols) * cols, cols);
+        const x = ((i % cols) - (inRow - 1) / 2) * cellW;
+        const z = (Math.floor(i / cols) - (rows - 1) / 2) * cellD;
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) least = Math.min(least, this.outline.inset([x + (sx * cellW) / 2, z + (sz * cellD) / 2]));
+        }
+      }
+      return least;
+    };
+    // As few rows as fit 0.25 clear of the walls; failing that, whichever grid fits best.
+    const counts = Array.from({ length: n }, (_, i) => n - i);
+    const cols =
+      counts.find((c) => clearance(c) >= 0.25) ??
+      counts.reduce((best, c) => (clearance(c) > clearance(best) ? c : best));
     const rows = Math.ceil(n / cols);
     placed.forEach((p, i) => {
       const col = i % cols;
@@ -510,6 +697,7 @@ export class DiceTable {
       b.angularVelocity.set(0, 0, 0);
       p.d.value = null;
       p.d.restTime = 0;
+      this.setThrough(p.d, null);
     });
   }
 }
@@ -541,14 +729,14 @@ const MIN_SCALE = 0.45;
  * table (never larger than the model). A die's footprint is the area of its outline seen from
  * above while resting on a numbered face, which doesn't depend on how it is turned.
  */
-export function diceScale(model: DieModel, count: number, bounds: { x: number; z: number }): number {
+export function diceScale(model: DieModel, count: number, tableArea: number): number {
   const q = faceDownQuaternion(model.solid.normals[model.valueFaces[0]]);
   const outline = model.solid.vertices.map((v): [number, number] => {
     const w = q.vmult(new CANNON.Vec3(...v));
     return [w.x, w.z];
   });
   const footprint = hullArea(outline);
-  const budget = CROWD_FRACTION * (2 * bounds.x) * (2 * bounds.z);
+  const budget = CROWD_FRACTION * tableArea;
   return Math.min(1, Math.max(MIN_SCALE, Math.sqrt(budget / (count * footprint))));
 }
 

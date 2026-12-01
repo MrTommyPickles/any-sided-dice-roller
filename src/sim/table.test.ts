@@ -4,6 +4,7 @@ import { diceOptions } from '../dice/catalog';
 import type { DieModel } from '../dice/model';
 import { seededRng } from './random';
 import { diceScale, DiceTable, faceDownQuaternion } from './table';
+import { TABLE_SHAPES, TableOutline } from './tableShape';
 
 const model = (n: number, id?: string): DieModel => {
   const r = diceOptions(n);
@@ -128,25 +129,25 @@ describe('coin and d1', () => {
 });
 
 describe('dice scale', () => {
-  const bounds = new DiceTable().bounds;
+  const area = new DiceTable().outline.area;
   const shapes = () => [1, 2, 3, 4, 6, 7, 20, 99, 120].flatMap((n) => {
     const r = diceOptions(n);
     return r.status === 'ok' ? r.options : [];
   });
 
   it('keeps a single die at full size, whatever the shape', () => {
-    for (const m of shapes()) expect(diceScale(m, 1, bounds), m.id).toBe(1);
+    for (const m of shapes()) expect(diceScale(m, 1, area), m.id).toBe(1);
   });
 
   it('shrinks crowded dice, never growing as dice are added', () => {
     for (const m of shapes()) {
-      const sizes = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => diceScale(m, n, bounds));
+      const sizes = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => diceScale(m, n, area));
       sizes.slice(1).forEach((s, i) => expect(s, m.id).toBeLessThanOrEqual(sizes[i]));
       expect(sizes[7], m.id).toBeLessThan(0.9);
       expect(sizes[7], m.id).toBeGreaterThanOrEqual(0.45);
     }
     // A few dice of an ordinary shape stay full size.
-    expect(diceScale(model(20), 3, bounds)).toBe(1);
+    expect(diceScale(model(20), 3, area)).toBe(1);
   });
 
   it('builds the physics at that size', () => {
@@ -212,5 +213,133 @@ describe('locking settled dice', () => {
     for (let i = 0; i < 60 * 30 && !results; i++) t.step(1 / 60);
     expect(results).toHaveLength(4);
     expect(results!.slice(1)).toEqual(first.slice(1));
+  });
+});
+
+describe('table shapes', () => {
+  it('describes each outline consistently', () => {
+    for (const t of TABLE_SHAPES) {
+      const o = new TableOutline(t);
+      // All about the same size, so dice come out about the same size on each.
+      expect(o.area, t.id).toBeGreaterThan(95);
+      expect(o.area, t.id).toBeLessThan(110);
+      expect(o.inset([0, 0]), t.id).toBeGreaterThan(3.5);
+      for (const c of o.corners) expect(Math.abs(o.inset(c)), t.id).toBeLessThan(1e-9);
+      // Clamping lands inside (by the margin) and leaves inside points alone.
+      for (const p of [[20, 3], [-9, -9], [0, 30], [6, 5]] as const) {
+        expect(o.inset(o.clamp([p[0], p[1]], 1)), t.id).toBeGreaterThan(1 - 1e-6);
+      }
+      expect(o.clamp([0.5, -0.5], 1)).toEqual([0.5, -0.5]);
+      // The rim's outer edge is the outline grown evenly on every side.
+      const outer = new TableOutline({ ...t, corners: o.grown(0.45) });
+      for (const c of o.corners) expect(outer.inset(c), t.id).toBeCloseTo(0.45, 9);
+    }
+    const hex = new TableOutline(TABLE_SHAPES.find((t) => t.id === 'hexagon')!);
+    expect(hex.edges).toHaveLength(6);
+    expect(hex.chord(0)).toEqual([expect.closeTo(-6.2 * Math.sin(Math.PI / 3), 9), expect.closeTo(6.2 * Math.sin(Math.PI / 3), 9)]);
+    expect(hex.chord(6.3)).toBeNull();
+  });
+
+  it.each(TABLE_SHAPES.map((t) => t.id))('lays out, rolls and settles 8 dice on the %s table', (id) => {
+    const t = new DiceTable(seededRng(id.length * 7), id);
+    const inside = () => {
+      for (const d of t.dice) expect(t.outline.inset([d.body.position.x, d.body.position.z])).toBeGreaterThan(0);
+    };
+    for (const n of [6, 20, 1]) {
+      t.setDice(model(n), 8);
+      inside();
+      let results: number[] | null = null;
+      t.onSettled = (v) => (results = v);
+      for (let roll = 0; roll < 2; roll++) {
+        results = null;
+        t.roll();
+        for (let i = 0; i < 60 * 30 && !results; i++) t.step(1 / 60);
+        expect(results, `d${n} roll ${roll}`).toHaveLength(8);
+        inside();
+      }
+    }
+  });
+
+  it.each([
+    ['wide view', [0, 1]],
+    ['tall view', [-1, 0]],
+  ] as const)('tosses a full hand of dice in over the near rim, to spread over the table (%s)', (_, toward) => {
+    for (const { id } of TABLE_SHAPES) {
+      const t = new DiceTable(seededRng(21), id);
+      t.setDice(model(20), 8);
+      const along = (d: { body: CANNON.Body }) => d.body.position.x * toward[0] + d.body.position.z * toward[1];
+      const ends: number[] = [];
+      for (let roll = 0; roll < 4; roll++) {
+        let results: number[] | null = null;
+        t.onSettled = (v) => (results = v);
+        t.roll([...toward]);
+        // Every die starts beyond the edge nearest the viewer, above the rim.
+        for (const d of t.dice) {
+          expect(t.outline.inset([d.body.position.x, d.body.position.z])).toBeLessThan(0);
+          expect(along(d)).toBeGreaterThan(0);
+          expect(d.body.position.y).toBeGreaterThan(1);
+        }
+        // Every die flies in with the others: none is put back on the table somewhere else.
+        let prev = t.dice.map((d) => d.body.position.clone());
+        for (let i = 0; i < 60 * 30 && !results; i++) {
+          t.step(1 / 60);
+          t.dice.forEach((d, j) => expect(d.body.position.distanceTo(prev[j]), `${id} die ${j} jumped`).toBeLessThan(1));
+          prev = t.dice.map((d) => d.body.position.clone());
+        }
+        expect(results).toHaveLength(8);
+        for (const d of t.dice) {
+          expect(d.through).toBeNull();
+          expect(t.outline.inset([d.body.position.x, d.body.position.z])).toBeGreaterThan(0);
+          ends.push(along(d));
+        }
+      }
+      // Spread around the middle: not piled up at either end.
+      const reach = Math.max(...t.outline.corners.map((c) => c[0] * toward[0] + c[1] * toward[1]));
+      const mean = ends.reduce((a, b) => a + b) / ends.length / reach;
+      expect(Math.abs(mean), id).toBeLessThan(0.45);
+      expect(ends.filter((a) => a < -0.5 * reach).length / ends.length, id).toBeLessThan(0.6);
+      expect(ends.filter((a) => a > 0.5 * reach).length / ends.length, id).toBeLessThan(0.6);
+    }
+  });
+
+  it('tosses dice so they tumble over a few times after landing, as real dice do', () => {
+    const m = model(6);
+    let tumbles = 0;
+    let dice = 0;
+    for (const seed of [1, 2, 3, 4]) {
+      const t = new DiceTable(seededRng(seed));
+      t.setDice(m, 3);
+      for (let roll = 0; roll < 4; roll++) {
+        let results: number[] | null = null;
+        t.onSettled = (v) => (results = v);
+        t.roll(roll % 2 ? [-1, 0] : [0, 1]);
+        // Count changes of the face lying lowest, from first touching down until the die locks.
+        const down = t.dice.map(() => -1);
+        for (let i = 0; i < 60 * 30 && !results; i++) {
+          t.step(1 / 60);
+          t.dice.forEach((d, j) => {
+            if (d.locked || d.through || d.body.position.y > 1.4) return;
+            const ys = m.solid.normals.map((n) => d.body.quaternion.vmult(new CANNON.Vec3(...n)).y);
+            const f = ys.indexOf(Math.min(...ys));
+            if (down[j] >= 0 && f !== down[j]) tumbles++;
+            down[j] = f;
+          });
+        }
+        dice += t.dice.length;
+      }
+    }
+    // Before the throw was made low and lively, a d6 went over about once on average.
+    expect(tumbles / dice).toBeGreaterThan(1.8);
+  });
+
+  it('switches tables, rebuilding the walls', () => {
+    const t = new DiceTable(seededRng(3));
+    const walls = () => t.world.bodies.filter((b) => b.shapes[0] instanceof CANNON.Plane).length;
+    expect(walls()).toBe(1 + 4); // floor + sides
+    t.setTable('hexagon');
+    expect(walls()).toBe(1 + 6);
+    t.setTable('round');
+    expect(walls()).toBe(1 + 32);
+    expect(t.outline.shape.id).toBe('round');
   });
 });

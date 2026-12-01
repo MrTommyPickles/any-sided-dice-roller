@@ -52,15 +52,18 @@ Ordinary dice stay full size up to three or four.
 
 ## Controls
 
-- Roll with the button, Space, or by dragging a die and flicking it.
+- Roll with the button, Space, or by dragging a die and flicking it. The button throws the dice in
+  low over the rim on your side, with some forward roll, so they tumble across the table.
 - Each die locks in place as soon as it lands on a value and shows its number right away. Locked
   dice can't be knocked by the others. Dragging one die after a roll re-rolls just that die.
 - Zoom by pinching or scrolling (or +, -, and 0 to reset). Once zoomed, drag the table to pan. Double-tap or press "Reset view" to see the whole table again.
+- Pick a table: rectangle, hexagon (the bestagon), octagon, or round. All have about the same
+  area, so dice are the same size on each. The choice is remembered.
 
 ## Layout
 
 - `src/math`: vectors and point groups
 - `src/dice`: polyhedra, shape catalog, numbering and label placement, fairness verifier
 - `src/render`: mesh and number-atlas texture
-- `src/sim`: physics table (headless-testable)
+- `src/sim`: physics table and table shapes (headless-testable)
 - `src/main.ts`: scene, UI, drag-to-fling, history

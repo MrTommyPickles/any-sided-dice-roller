@@ -4,6 +4,7 @@ import { diceOptions, MAX_SIDES, MIN_SIDES } from './dice/catalog';
 import type { DieModel } from './dice/model';
 import { buildDieVisual, type DieVisual } from './render/dieVisual';
 import { DiceTable } from './sim/table';
+import { RIM_HEIGHT, TABLE_SHAPES, tableShape, type P2, type TableId, type TableOutline } from './sim/tableShape';
 import { Watchdog } from './sim/watchdog';
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -60,6 +61,7 @@ const store = {
 // closed normally. If it's still there on the next load, the page died mid-roll.
 const BUSY_KEY = 'any-sided-dice-busy-v1';
 const QUALITY_KEY = 'any-sided-dice-quality-v1';
+const TABLE_KEY = 'any-sided-dice-table-v1';
 const crashedWhile: string | null = (() => {
   try {
     const m = JSON.parse(store.get(BUSY_KEY) ?? 'null') as { label: string; t: number } | null;
@@ -123,29 +125,43 @@ function setQuality(q: number) {
 }
 setQuality(quality);
 
-const table = new DiceTable();
-const { x: BX, z: BZ } = table.bounds;
+const table = new DiceTable(undefined, tableShape(store.get(TABLE_KEY)).id);
 
-const felt = new THREE.Mesh(
-  new THREE.PlaneGeometry(BX * 2, BZ * 2),
-  new THREE.MeshStandardMaterial({ color: '#1d6b52', roughness: 0.95 }),
-);
-felt.rotation.x = -Math.PI / 2;
-felt.receiveShadow = true;
-scene.add(felt);
+// ---------- Table top ----------
+const feltMat = new THREE.MeshStandardMaterial({ color: '#1d6b52', roughness: 0.95 });
 const rimMat = new THREE.MeshStandardMaterial({ color: '#5b3a24', roughness: 0.6 });
 const RIM = 0.45;
-for (const [w, d, x, z] of [
-  [BX * 2 + RIM * 2, RIM, 0, -BZ - RIM / 2],
-  [BX * 2 + RIM * 2, RIM, 0, BZ + RIM / 2],
-  [RIM, BZ * 2, -BX - RIM / 2, 0],
-  [RIM, BZ * 2, BX + RIM / 2, 0],
-]) {
-  const rim = new THREE.Mesh(new THREE.BoxGeometry(w, 0.5, d), rimMat);
-  rim.position.set(x, 0.25, z);
+let tableTop: THREE.Group | null = null;
+
+/** Table-top point [x, z] as a 2D shape point (shapes lie in x-y, and are then turned flat). */
+const shapePoint = ([x, z]: P2) => new THREE.Vector2(x, z);
+const flippedPoint = ([x, z]: P2) => new THREE.Vector2(x, -z);
+
+/** Felt the shape of the outline, ringed by a wooden rim. */
+function buildTableTop(outline: TableOutline) {
+  if (tableTop) {
+    scene.remove(tableTop);
+    for (const m of tableTop.children as THREE.Mesh[]) m.geometry.dispose();
+  }
+  const g = new THREE.Group();
+  // The felt faces +z in its shape plane; flip z and turn it face up.
+  const felt = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(outline.corners.map(flippedPoint))), feltMat);
+  felt.rotation.x = -Math.PI / 2;
+  felt.receiveShadow = true;
+  // The rim must not be mirrored (that turns its inner wall inside out), so it is turned the other
+  // way, which extrudes it downward: hang it from the top.
+  const ring = new THREE.Shape(outline.grown(RIM).map(shapePoint));
+  ring.holes.push(new THREE.Path(outline.corners.map(shapePoint)));
+  const rim = new THREE.Mesh(new THREE.ExtrudeGeometry(ring, { depth: RIM_HEIGHT, bevelEnabled: false }), rimMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = RIM_HEIGHT;
   rim.castShadow = rim.receiveShadow = true;
-  scene.add(rim);
+  g.add(felt, rim);
+  scene.add(g);
+  tableTop = g;
+  requestRender();
 }
+buildTableTop(table.outline);
 
 let drawW = 0;
 let drawH = 0;
@@ -173,6 +189,7 @@ function resize() {
   const tanH = Math.tan(vfov / 2) * (freeW / h);
   const fit = (across: number, deep: number) =>
     Math.max(across / tanH, (deep * Math.sin(elev) + 0.6) / tanV) + deep * Math.cos(elev);
+  const { x: BX, z: BZ } = table.outline.half;
   const wideDist = fit(BX + 0.8, BZ + 0.8);
   const tallDist = fit(BZ + 0.8, BX + 0.8);
   const y = (d: number) => d * Math.sin(elev);
@@ -209,6 +226,7 @@ const viewRay = new THREE.Raycaster();
 function applyView() {
   // Panning is only possible once zoomed in, and never far past the table's edge.
   const room = 1 - 1 / view.zoom;
+  const { x: BX, z: BZ } = table.outline.half;
   view.pan.x = THREE.MathUtils.clamp(view.pan.x, -BX * room, BX * room);
   view.pan.z = THREE.MathUtils.clamp(view.pan.z, -BZ * room, BZ * room);
   view.pan.y = 0;
@@ -340,6 +358,51 @@ function setDice(model: DieModel, count: number) {
   watchdog.warmUp();
   requestRender();
 }
+
+// ---------- Table shape ----------
+const tablePicker = el('table-shapes');
+const tableButtons = TABLE_SHAPES.map((t) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.setAttribute('role', 'radio');
+  b.dataset.table = t.id;
+  b.title = t.id === 'hexagon' ? 'Hexagon (the bestagon)' : t.name;
+  b.setAttribute('aria-label', t.name);
+  // A small drawing of the outline, to the same scale as the others.
+  const pts = t.corners.map(([x, z]) => `${x.toFixed(2)},${z.toFixed(2)}`).join(' ');
+  b.innerHTML = `<svg viewBox="-7.4 -7.4 14.8 14.8" aria-hidden="true"><polygon points="${pts}" /></svg>`;
+  b.addEventListener('click', () => chooseTable(t.id));
+  tablePicker.append(b);
+  return b;
+});
+
+function showTableChoice() {
+  for (const b of tableButtons) b.setAttribute('aria-checked', String(b.dataset.table === table.outline.shape.id));
+}
+showTableChoice();
+
+function chooseTable(id: TableId) {
+  if (id === table.outline.shape.id) return;
+  store.set(TABLE_KEY, id);
+  table.setTable(id);
+  buildTableTop(table.outline);
+  showTableChoice();
+  resetView();
+  resize();
+  // Same dice, laid out afresh on the new table (and resized if its area differs).
+  if (currentModel) setDice(currentModel, table.dice.length);
+}
+
+// Arrow keys move the choice, as in any radio group.
+tablePicker.addEventListener('keydown', (e) => {
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const i = TABLE_SHAPES.findIndex((t) => t.id === table.outline.shape.id);
+  const next = TABLE_SHAPES[(i + step + TABLE_SHAPES.length) % TABLE_SHAPES.length];
+  chooseTable(next.id);
+  tableButtons.find((b) => b.dataset.table === next.id)?.focus();
+});
 
 // ---------- Notices & performance ----------
 const watchdog = new Watchdog();
@@ -520,7 +583,8 @@ function roll() {
   if (pendingTimer) applySides();
   if (!currentModel || rollButton.disabled) return;
   hideNotice();
-  table.roll();
+  // Toss from the viewer's side of the table (the near edge on screen).
+  table.roll([view.basePosition.x - view.baseTarget.x, view.basePosition.z - view.baseTarget.z]);
   showResult('rolling');
 }
 rollButton.addEventListener('click', roll);
@@ -711,8 +775,7 @@ canvas.addEventListener('pointermove', (e) => {
     if (e.pointerId !== dragPointer || !table.holding) return;
     setPointer(e);
     if (raycaster.ray.intersectPlane(holdPlane, tmp)) {
-      tmp.x = THREE.MathUtils.clamp(tmp.x, -BX + 1, BX - 1);
-      tmp.z = THREE.MathUtils.clamp(tmp.z, -BZ + 1, BZ - 1);
+      [tmp.x, tmp.z] = table.outline.clamp([tmp.x, tmp.z], 1);
       table.moveHand([tmp.x, tmp.y, tmp.z]);
     }
     return;
